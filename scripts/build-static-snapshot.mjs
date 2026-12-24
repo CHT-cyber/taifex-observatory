@@ -183,6 +183,34 @@ async function main() {
     console.warn('[static-build] MIS live fetch skipped:', err.message);
   }
 
+  // Fallback TAIEX Spot (^TWII) if MIS spot was empty so 正/逆價差 always displays cleanly
+  if (!store.spotQuote || !(Number(store.spotQuote.CLastPrice || store.spotQuote.CRefPrice) > 0)) {
+    try {
+      const yRes = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=5d&interval=1d', {
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      if (yRes.ok) {
+        const yj = await yRes.json();
+        const meta = yj?.chart?.result?.[0]?.meta;
+        const price = Number(meta?.regularMarketPrice);
+        const prev = Number(meta?.chartPreviousClose || meta?.previousClose);
+        if (Number.isFinite(price) && price > 0) {
+          const diff = Number.isFinite(prev) && prev > 0 ? price - prev : 0;
+          const rate = Number.isFinite(prev) && prev > 0 ? (diff / prev) * 100 : 0;
+          store.spotQuote = {
+            SymbolID: 'TXF-S',
+            DispCName: '臺指現貨',
+            CLastPrice: price.toFixed(2),
+            CRefPrice: (prev || price).toFixed(2),
+            CDiff: diff.toFixed(2),
+            CDiffRate: rate.toFixed(2)
+          };
+          console.log(`[static-build] Fallback spot via ^TWII: ${price.toFixed(2)}`);
+        }
+      }
+    } catch {}
+  }
+
   // 3. Assemble static snapshot payload
   const sessionInfo = detectLiveSession();
   const bootstrap = store.getBootstrapPayload();

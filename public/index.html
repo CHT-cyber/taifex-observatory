@@ -209,6 +209,7 @@
           <div class="toolbar-right">
             <div class="ma-toggles" id="maToggles"></div>
             <button class="tool-btn regime-btn active" id="toggleMa60Zone" title="於日K標註「季線 (MA60) 以下不做多」防禦區間，於周K標註 20W 以下防禦區">季線禁多區</button>
+            <button class="tool-btn mom-btn active" id="toggleMomPane" title="顯示/隱藏 價量買氣動能 (5 vs 20) 輔助副圖">買氣動能</button>
             <button class="tool-btn active" id="toggleDeductMarkers" title="在 K 線上標註各均線扣抵位置">扣抵標記</button>
             <button class="tool-btn" id="toggleDeductLines" title="在圖表顯示所有啟用均線的扣抵價位水平線">扣抵線</button>
             <button class="tool-btn" id="maSettingsBtn" title="自訂均線週期">⚙ 均線設定</button>
@@ -242,6 +243,18 @@
             <span class="legend-mas" id="legMAs"></span>
           </div>
           <div id="chartContainer" class="chart-canvas"></div>
+        </div>
+
+        <!-- Auxiliary Momentum Sub-Chart (Price-Volume Buy/Sell Proxy: MA5 - MA20) -->
+        <div class="momentum-pane" id="momentumPane">
+          <div class="momentum-head">
+            <div class="momentum-title-group">
+              <span class="mom-label">價量買氣動能 (5 vs 20)</span>
+              <span class="mom-value mono" id="momLiveVal">--</span>
+            </div>
+            <span class="mom-note">價量推估（非逐筆真實內外盤）· 僅供輔助觀察買氣升溫／退潮，不覆蓋季線以下不做多原則</span>
+          </div>
+          <div id="momentumContainer" class="momentum-canvas"></div>
         </div>
 
         <!-- Deduction Value & MA Observatory Panel -->

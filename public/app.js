@@ -24,6 +24,7 @@
     showDeductMarkers: true,
     showAllDeductLines: false,
     showMa60Zone: localStorage.getItem('taifex_ma60_zone') !== '0',
+    showMomPane: localStorage.getItem('taifex_mom_pane') !== '0',
     regime: null,
     staticMode: false,
     staticSnapshot: null,
@@ -42,6 +43,10 @@
 
   // Chart references
   let chart = null;
+  let momChart = null;
+  let momSeries = null;
+  let isSyncingRange = false;
+  let momDataLookup = new Map();
   let regimeBandSeries = null;
   let candleSeries = null;
   let volumeSeries = null;
@@ -321,6 +326,124 @@
       }
     });
     ro.observe(container);
+
+    // Initialize synchronized Auxiliary Momentum Sub-Chart (Price-Volume Buy/Sell Proxy MA5 - MA20)
+    const momContainer = document.getElementById('momentumContainer');
+    if (momContainer) {
+      momChart = LightweightCharts.createChart(momContainer, {
+        layout: {
+          background: { type: 'solid', color: '#111622' },
+          textColor: '#8a9bb8',
+          fontFamily: '"JetBrains Mono", "Consolas", monospace',
+          fontSize: 10
+        },
+        grid: {
+          vertLines: { color: 'rgba(37, 48, 71, 0.35)' },
+          horzLines: { color: 'rgba(37, 48, 71, 0.35)' }
+        },
+        crosshair: {
+          mode: LightweightCharts.CrosshairMode.Normal,
+          vertLine: { color: 'rgba(192, 132, 252, 0.45)', width: 1, style: LightweightCharts.LineStyle.Dashed },
+          horzLine: { color: 'rgba(192, 132, 252, 0.35)', width: 1, style: LightweightCharts.LineStyle.Dashed }
+        },
+        rightPriceScale: {
+          borderColor: '#253047',
+          scaleMargins: { top: 0.14, bottom: 0.14 }
+        },
+        timeScale: {
+          visible: false,
+          borderColor: '#253047',
+          rightOffset: 16,
+          barSpacing: 9
+        }
+      });
+
+      momSeries = momChart.addHistogramSeries({
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+        base: 0,
+        lastValueVisible: true,
+        priceLineVisible: false
+      });
+
+      momSeries.createPriceLine({
+        price: 0,
+        color: 'rgba(148, 163, 184, 0.65)',
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: false,
+        title: '0'
+      });
+
+      // Bidirectional time-scale sync between main K-line chart and momentum sub-chart
+      chart.timeScale().subscribeVisibleLogicalRangeChange(range => {
+        if (isSyncingRange || !range || !momChart) return;
+        isSyncingRange = true;
+        try { momChart.timeScale().setVisibleLogicalRange(range); } catch {}
+        isSyncingRange = false;
+      });
+
+      momChart.timeScale().subscribeVisibleLogicalRangeChange(range => {
+        if (isSyncingRange || !range || !chart) return;
+        isSyncingRange = true;
+        try { chart.timeScale().setVisibleLogicalRange(range); } catch {}
+        isSyncingRange = false;
+      });
+
+      const momRo = new ResizeObserver(entries => {
+        for (const entry of entries) {
+          const { width, height } = entry.contentRect;
+          if (width > 0 && height > 0) {
+            momChart.applyOptions({ width, height });
+          }
+        }
+      });
+      momRo.observe(momContainer);
+    }
+  }
+
+  /**
+   * Price-Volume Buy/Sell Momentum Proxy (inspired by XQ MA5(外/內) - MA20(外/內))
+   * Estimates active buy/sell share from bar close location within High-Low range (CLV),
+   * bounded cleanly to avoid division-by-zero spikes, then takes SMA(5) - SMA(20).
+   */
+  function computePvMomentum(candles, shortN = 5, longN = 20) {
+    const ratios = candles.map(b => {
+      const span = b.high - b.low;
+      let buyFrac = span > 0 ? (b.close - b.low) / span : (b.close >= b.open ? 0.65 : 0.35);
+      buyFrac = Math.max(0.15, Math.min(0.85, buyFrac));
+      return buyFrac / (1 - buyFrac); // neutral = 1.0, bounded [0.176, 5.667]
+    });
+
+    const out = [];
+    let sumS = 0, sumL = 0;
+    for (let i = 0; i < candles.length; i++) {
+      sumS += ratios[i];
+      sumL += ratios[i];
+      if (i >= shortN) sumS -= ratios[i - shortN];
+      if (i >= longN) sumL -= ratios[i - longN];
+      if (i >= longN - 1) {
+        const diff = Number(((sumS / shortN) - (sumL / longN)).toFixed(3));
+        out.push({ time: candles[i].time, value: diff });
+      } else {
+        // Keep 1-to-1 logical index alignment with main candle series
+        out.push({ time: candles[i].time });
+      }
+    }
+    return out;
+  }
+
+  function updateMomentumHeader(timeKey) {
+    const el = document.getElementById('momLiveVal');
+    if (!el) return;
+    const val = momDataLookup.get(timeKey);
+    if (val === undefined) {
+      el.textContent = '資料不足 (需至少20根K棒)';
+      el.className = 'mom-value mono flat-text';
+      return;
+    }
+    const status = val > 0.05 ? '買氣升溫 (>0)' : val < -0.05 ? '買氣退潮 (<0)' : '多空均衡 (≈0)';
+    el.textContent = `${formatSigned(val, 2)} ｜ ${status}`;
+    el.className = `mom-value mono ${val > 0.05 ? 'up-text' : val < -0.05 ? 'down-text' : 'flat-text'}`;
   }
 
   function updateLegendForIndex(idx) {
@@ -373,6 +496,7 @@
       span.textContent = `MA${ma.period} ${val !== undefined ? formatNum(val, 1) : '--'}`;
       maContainer.appendChild(span);
     }
+    updateMomentumHeader(timeKey);
   }
 
   function computeSMA(candles, period) {
@@ -568,6 +692,23 @@
 
     renderDeductionOverlays();
     renderDeductionTable();
+
+    // Update synchronized Price-Volume Momentum sub-chart
+    momDataLookup.clear();
+    if (momSeries) {
+      const momPts = computePvMomentum(candles, 5, 20);
+      const coloredPts = momPts.map(pt => {
+        if (pt.value === undefined) return pt;
+        momDataLookup.set(pt.time, pt.value);
+        return {
+          time: pt.time,
+          value: pt.value,
+          color: pt.value >= 0 ? c.up : c.down
+        };
+      });
+      momSeries.setData(coloredPts);
+    }
+
     updateLegendForIndex(candles.length - 1);
 
     if (fitView && candles.length > 0) {
@@ -575,10 +716,14 @@
       const visibleBars = Math.min(total, state.tf === '5m' ? 110 : state.tf === '1h' ? 85 : 95);
       const applyRange = () => {
         if (!chart || state.candles.length !== total) return;
-        chart.timeScale().setVisibleLogicalRange({
+        const range = {
           from: Math.max(0, total - visibleBars),
           to: total + 14
-        });
+        };
+        chart.timeScale().setVisibleLogicalRange(range);
+        if (momChart && state.showMomPane) {
+          try { momChart.timeScale().setVisibleLogicalRange(range); } catch {}
+        }
       };
       applyRange();
       requestAnimationFrame(applyRange);
@@ -785,8 +930,17 @@
     const basisBadge = document.getElementById('basisBadge');
     if (Number.isFinite(lastPrice) && lastPrice > 0 && Number.isFinite(spotLast) && spotLast > 0) {
       const basis = lastPrice - spotLast;
-      basisBadge.textContent = `${basis >= 0 ? '正價差' : '逆價差'} ${formatSigned(basis, 1)}`;
+      const basisPct = (basis / spotLast) * 100;
+      const bLabel = basis > 0.05 ? '正價差' : basis < -0.05 ? '逆價差' : '平價差';
+      basisBadge.textContent = `${bLabel} ${formatSigned(basis, 1)}點 (${formatSigned(basisPct, 2)}%)`;
       basisBadge.className = `basis-pill mono ${basis >= 0 ? 'pos' : 'neg'}`;
+
+      // Keep top regime panel's basis readout live in sync on every tick
+      const liveBasisEl = document.getElementById('regimeBasisVal');
+      if (liveBasisEl) {
+        liveBasisEl.textContent = `${bLabel} ${formatSigned(basis, 1)}點 (${formatSigned(basisPct, 2)}%)`;
+        liveBasisEl.className = `kv-val ${basis >= 0 ? 'up-text' : 'down-text'}`;
+      }
     } else {
       basisBadge.textContent = '價差 --';
       basisBadge.className = 'basis-pill mono';
@@ -1157,6 +1311,12 @@
           <span class="kv-label">季線緩衝帶 (+1% / -2%)</span>
           <span class="kv-val">${formatNum(m60.ma60Upper, 0)} / ${formatNum(m60.ma60Lower, 0)}</span>
         </div>
+        <div class="kv-row">
+          <span class="kv-label">期現貨價差 (期貨−現貨)</span>
+          <span class="kv-val ${r.basis ? (r.basis.isPositive ? 'up-text' : 'down-text') : 'flat-text'}" id="regimeBasisVal">
+            ${r.basis ? `${r.basis.label} ${formatSigned(r.basis.diffPts, 1)}點 (${formatSigned(r.basis.diffPct, 2)}%)` : '--'}
+          </span>
+        </div>
       `;
     }
 
@@ -1440,6 +1600,26 @@
         localStorage.setItem('taifex_ma60_zone', state.showMa60Zone ? '1' : '0');
         zoneBtn.classList.toggle('active', state.showMa60Zone);
         renderDeductionOverlays();
+      });
+    }
+
+    // Auxiliary Momentum Sub-Chart toggle
+    const momBtn = document.getElementById('toggleMomPane');
+    const momPane = document.getElementById('momentumPane');
+    if (momBtn && momPane) {
+      momBtn.classList.toggle('active', state.showMomPane);
+      momPane.classList.toggle('hidden', !state.showMomPane);
+      momBtn.addEventListener('click', () => {
+        state.showMomPane = !state.showMomPane;
+        localStorage.setItem('taifex_mom_pane', state.showMomPane ? '1' : '0');
+        momBtn.classList.toggle('active', state.showMomPane);
+        momPane.classList.toggle('hidden', !state.showMomPane);
+        if (state.showMomPane && chart && momChart) {
+          requestAnimationFrame(() => {
+            const r = chart.timeScale().getVisibleLogicalRange();
+            if (r) try { momChart.timeScale().setVisibleLogicalRange(r); } catch {}
+          });
+        }
       });
     }
 

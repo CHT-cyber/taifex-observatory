@@ -583,6 +583,71 @@ html, body {
   color: #fda4af;
 }
 
+.tool-btn.mom-btn.active {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(192, 132, 252, 0.72);
+  color: #d8b4fe;
+}
+
+/* Auxiliary Price-Volume Momentum Sub-Chart */
+.momentum-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  height: 138px;
+}
+
+.momentum-pane.hidden {
+  display: none;
+}
+
+.momentum-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 11px;
+  background: var(--bg-0);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.momentum-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mom-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #d8b4fe;
+}
+
+.mom-value {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-2);
+  color: var(--text-1);
+}
+
+.mom-note {
+  font-size: 10px;
+  color: var(--text-2);
+}
+
+.momentum-canvas {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+}
+
 .legend-rule {
   font-size: 10px;
   font-weight: 700;

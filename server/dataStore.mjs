@@ -732,12 +732,33 @@ export class TaifexDataStore extends EventEmitter {
       }
     ];
 
+    // Compute live Futures-Spot Basis (正價差 / 逆價差)
+    const spotNum = Number(this.spotQuote?.CLastPrice || this.spotQuote?.CRefPrice);
+    const liveSess = detectLiveSession();
+    const futPref = liveSess.active === 'regular'
+      ? Number(this.liveDetail.regular?.CLastPrice || this.liveDetail.afterhours?.CLastPrice || livePrice)
+      : Number(this.liveDetail.afterhours?.CLastPrice || this.liveDetail.regular?.CLastPrice || livePrice);
+    let basis = null;
+    if (Number.isFinite(spotNum) && spotNum > 0 && Number.isFinite(futPref) && futPref > 0) {
+      const bPts = Number((futPref - spotNum).toFixed(1));
+      const bPct = Number(((bPts / spotNum) * 100).toFixed(2));
+      basis = {
+        spotPrice: Number(spotNum.toFixed(2)),
+        futuresPrice: futPref,
+        diffPts: bPts,
+        diffPct: bPct,
+        label: bPts > 0.05 ? '正價差' : bPts < -0.05 ? '逆價差' : '平價差',
+        isPositive: bPts >= 0
+      };
+    }
+
     return {
       ready: true,
       product: prod,
       session: sessionFilter,
       asOfDate: daily[L - 1].time,
       livePrice,
+      basis,
       ma60Rule: {
         allowed: ma60Allowed,
         reboundWatch: !ma60Allowed && aboveMa20,
