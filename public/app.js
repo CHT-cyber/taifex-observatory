@@ -335,10 +335,13 @@
     if (ruleBadge) {
       const r = state.regime;
       if (r && r.ready && r.ma60Rule?.ma60) {
-        ruleBadge.classList.remove('hidden', 'blocked', 'allowed');
+        ruleBadge.classList.remove('hidden', 'blocked', 'allowed', 'rebound');
         if (r.ma60Rule.allowed) {
           ruleBadge.classList.add('allowed');
           ruleBadge.textContent = `✅ 季線之上 (+${formatNum(r.ma60Rule.diffPts, 0)}點)`;
+        } else if (r.ma60Rule.reboundWatch) {
+          ruleBadge.classList.add('rebound');
+          ruleBadge.textContent = `👀 季線下反彈預備・仍禁多 (MA60 ${formatNum(r.ma60Rule.ma60, 0)} / ${formatSigned(r.ma60Rule.diffPts, 0)}點)`;
         } else {
           ruleBadge.classList.add('blocked');
           ruleBadge.textContent = `⛔ 季線以下禁多 (MA60 ${formatNum(r.ma60Rule.ma60, 0)} / ${formatSigned(r.ma60Rule.diffPts, 0)}點)`;
@@ -1149,6 +1152,10 @@
           <span class="kv-val ${m60.allowed ? 'up-text' : 'down-text'}">
             ${formatNum(m60.ma60, 0)} (${formatSigned(m60.diffPts, 0)}點 · ${slopeText(m60.slope)})
           </span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-label">季線緩衝帶 (+1% / -2%)</span>
+          <span class="kv-val">${formatNum(m60.ma60Upper, 0)} / ${formatNum(m60.ma60Lower, 0)}</span>
         </div>
       `;
     }

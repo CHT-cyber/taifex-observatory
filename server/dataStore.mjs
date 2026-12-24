@@ -112,7 +112,10 @@ export class TaifexDataStore extends EventEmitter {
       loadedDates: [],
       bars: { TX: [], MTX: [], TMF: [] }
     });
-    this.benchmarks15y = readJsonSafe(path.join(DATA_DIR, 'benchmarks_15y.json'), null);
+    this.benchmarks20y = readJsonSafe(
+      path.join(DATA_DIR, 'benchmarks_20y.json'),
+      readJsonSafe(path.join(DATA_DIR, 'benchmarks_15y.json'), null)
+    );
 
     this.backfillStatus = {
       daily: { state: 'idle', done: 0, total: 0, message: '' },
@@ -575,8 +578,10 @@ export class TaifexDataStore extends EventEmitter {
       ? Number((((livePrice - low240) / (high240 - low240)) * 100).toFixed(1))
       : null;
 
-    // MA60 Hard Rule: 季線以下不做多
+    // MA60 Hard Rule: 季線以下不做多 (+1% / -2% buffer levels for reference)
     const ma60Allowed = ma60 !== null ? livePrice >= ma60 : false;
+    const ma60Upper = ma60 !== null ? Number((ma60 * 1.01).toFixed(1)) : null;
+    const ma60Lower = ma60 !== null ? Number((ma60 * 0.98).toFixed(1)) : null;
     const ma60DiffPts = ma60 !== null ? Number((livePrice - ma60).toFixed(1)) : null;
     const bias60Pct = ma60 !== null ? Number(((livePrice / ma60 - 1) * 100).toFixed(2)) : null;
     const ma60Slope = (ma60 !== null && ma60Prev !== null)
@@ -608,9 +613,9 @@ export class TaifexDataStore extends EventEmitter {
       weeklyStateLabel = '防禦底倉區（跌破 20W-2%）';
     }
 
-    // 15-Year historical percentile lookup + 5-tier labels (極低 / 相對低 / 中性 / 偏高 / 過熱)
-    const bias60Rank = lookupPercentile(this.benchmarks15y?.bias60Quantiles, bias60Pct);
-    const dd120Rank = lookupPercentile(this.benchmarks15y?.dd120Quantiles, dd120Pct);
+    // 20-Year historical percentile lookup (incl. 2008 GFC) + 5-tier labels (極低 / 相對低 / 中性 / 偏高 / 過熱)
+    const bias60Rank = lookupPercentile(this.benchmarks20y?.bias60Quantiles, bias60Pct);
+    const dd120Rank = lookupPercentile(this.benchmarks20y?.dd120Quantiles, dd120Pct);
 
     const rankTo5Tier = (rank) => {
       if (rank === null) return { tag: '中性', level: 'neutral' };
@@ -633,16 +638,24 @@ export class TaifexDataStore extends EventEmitter {
       ? (ma20 > ma20Prev + 0.2 ? 'up' : ma20 < ma20Prev - 0.2 ? 'down' : 'flat')
       : 'flat';
 
-    // Overall Long-Only Exposure Recommendation (strictly honoring: 季線以下不做多!)
+    // Overall Long-Only Exposure Recommendation (strictly honoring: 季線以下不做多; sub-state: 反彈預備期只看不做多!)
     let exposure;
-    if (!ma60Allowed) {
+    if (!ma60Allowed && aboveMa20) {
+      exposure = {
+        tier: 'REBOUND_WATCH',
+        percent: '0% 空手觀察（只看不做多）',
+        badge: '👀 季線下・反彈預備期（只看不做多）',
+        tone: 'rebound',
+        summary: `已站回月線 (MA20)，反彈預備結構啟動（20年歷史 42% 續攻季線）；距季線仍差 ${Math.abs(ma60DiffPts)} 點，嚴守季線以下不做多，靜待站回季線再評估進場。`
+      };
+    } else if (!ma60Allowed) {
       exposure = {
         tier: 'LOCKED_NO_LONG',
         percent: '0% 空手觀望',
         badge: '⛔ 季線以下・禁止做多',
         tone: 'danger',
         summary: (bias60Rank !== null && bias60Rank < 30)
-          ? `大趨勢處於「${weeklyState === 'defense' ? '防禦底倉區' : '警戒減碼區'}」，純價格已落入 15 年「${biasTier.tag}」位階（PR${bias60Rank}）；但未站回季線 (MA60) 前嚴守紀律不做多。`
+          ? `大趨勢處於「${weeklyState === 'defense' ? '防禦底倉區' : '警戒減碼區'}」，純價格落入 20 年「${biasTier.tag}」位階（PR${bias60Rank}）；未站回月線與季線前嚴守紀律不做多。`
           : '目前價格位於日K季線 (MA60) 之下，嚴守「季線以下不做多」原則，空手防禦回撤。'
       };
     } else if (weeklyState === 'attack' && aboveMa20) {
@@ -688,12 +701,14 @@ export class TaifexDataStore extends EventEmitter {
         detail: ma60 !== null
           ? (ma60Allowed
             ? `已站上季線 +${Math.abs(ma60DiffPts)} 點 (+${bias60Pct}%)，放行做多`
-            : `低於季線 ${ma60DiffPts} 點 (${bias60Pct}%)，鎖定禁止做多`)
+            : (aboveMa20
+              ? `反彈預備期（已站月線，仍低於季線 ${ma60DiffPts} 點），只看不做多`
+              : `低於季線 ${ma60DiffPts} 點 (${bias60Pct}%)，鎖定禁止做多`))
           : '資料不足'
       },
       {
         id: 'light1_rel_low',
-        label: '綠燈 1｜是否進入相對低位階',
+        label: '綠燈 1｜是否進入相對低位階 (20年基準)',
         status: light1Pass ? 'pass' : (biasTier.level === 'overheat' ? 'warn' : 'wait'),
         detail: bias60Pct !== null
           ? `季線乖離 ${bias60Pct > 0 ? '+' : ''}${bias60Pct}%（${biasTier.tag} · PR${bias60Rank}）｜半年回撤 ${dd120Pct}%（${ddTier.tag} · PR${dd120Rank}）`
@@ -704,7 +719,7 @@ export class TaifexDataStore extends EventEmitter {
         label: '綠燈 2｜日K 站回 MA20 且扣低轉強',
         status: light2Pass ? 'pass' : (aboveMa20 ? 'warn' : 'wait'),
         detail: ma20 !== null
-          ? `月線 ${Math.round(ma20)} · ${aboveMa20 ? '已站回' : '未站回'} · ${ma20DeductBull ? '扣低助漲' : '扣高承壓'}`
+          ? `月線 ${Math.round(ma20)} · ${aboveMa20 ? '已站回（反彈預備）' : '未站回'} · ${ma20DeductBull ? '扣低助漲' : '扣高承壓'}`
           : '資料不足'
       },
       {
@@ -725,7 +740,10 @@ export class TaifexDataStore extends EventEmitter {
       livePrice,
       ma60Rule: {
         allowed: ma60Allowed,
+        reboundWatch: !ma60Allowed && aboveMa20,
         ma60,
+        ma60Upper,
+        ma60Lower,
         diffPts: ma60DiffPts,
         biasPct: bias60Pct,
         slope: ma60Slope,
@@ -760,7 +778,7 @@ export class TaifexDataStore extends EventEmitter {
         high240,
         low240,
         range240Pos,
-        benchmarkPeriod: this.benchmarks15y?.period || '15年歷史基準'
+        benchmarkPeriod: this.benchmarks20y?.period || '2006–2026 (20年基準)'
       },
       exposure,
       greenLightCount,
