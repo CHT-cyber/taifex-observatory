@@ -1267,7 +1267,6 @@
     const banner = document.getElementById('regimeBanner');
     banner.className = `regime-banner tone-${r.exposure.tone || 'neutral'}`;
     document.getElementById('regimeBadge').textContent = r.exposure.badge;
-    document.getElementById('regimeExposure').textContent = `建議水位：${r.exposure.percent}`;
     document.getElementById('regimeSummary').textContent = r.exposure.summary;
 
     // Card 1: Big-Trend Traffic Light (進攻滿倉區 / 警戒減碼區 / 防禦底倉區) + 10W / 20W / MA60

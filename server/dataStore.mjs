@@ -602,15 +602,15 @@ export class TaifexDataStore extends EventEmitter {
       ? (w20 > w20Prev + 0.2 ? 'up' : w20 < w20Prev - 0.2 ? 'down' : 'flat')
       : 'flat';
 
-    // 3-zone traffic light: attack (進攻滿倉區) | caution (警戒減碼區) | defense (防禦底倉區)
+    // 3-zone trend light: attack (多頭順勢區) | caution (整理觀察區) | defense (空頭防禦區)
     let weeklyState = 'caution';
-    let weeklyStateLabel = '警戒減碼區（20W 緩衝帶）';
+    let weeklyStateLabel = '整理觀察區（20W 緩衝帶）';
     if (w20Upper !== null && livePrice > w20Upper && aboveW10) {
       weeklyState = 'attack';
-      weeklyStateLabel = '進攻滿倉區（站穩 10W & 20W+1%）';
+      weeklyStateLabel = '多頭順勢區（站穩 10W & 20W+1%）';
     } else if (w20Lower !== null && livePrice < w20Lower) {
       weeklyState = 'defense';
-      weeklyStateLabel = '防禦底倉區（跌破 20W-2%）';
+      weeklyStateLabel = '空頭防禦區（跌破 20W-2%）';
     }
 
     // 20-Year historical percentile lookup (incl. 2008 GFC) + 5-tier labels (極低 / 相對低 / 中性 / 偏高 / 過熱)
@@ -638,51 +638,46 @@ export class TaifexDataStore extends EventEmitter {
       ? (ma20 > ma20Prev + 0.2 ? 'up' : ma20 < ma20Prev - 0.2 ? 'down' : 'flat')
       : 'flat';
 
-    // Overall Long-Only Exposure Recommendation (strictly honoring: 季線以下不做多; sub-state: 反彈預備期只看不做多!)
+    // Overall Long-Term Value / Passive-Core Discipline Status (NO sell/0% suggestion — purely for new/add-on long timing)
     let exposure;
     if (!ma60Allowed && aboveMa20) {
       exposure = {
         tier: 'REBOUND_WATCH',
-        percent: '0% 空手觀察（只看不做多）',
-        badge: '👀 季線下・反彈預備期（只看不做多）',
+        badge: '👀 季線下・反彈預備期（只看不加碼）',
         tone: 'rebound',
-        summary: `已站回月線 (MA20)，反彈預備結構啟動（20年歷史 42% 續攻季線）；距季線仍差 ${Math.abs(ma60DiffPts)} 點，嚴守季線以下不做多，靜待站回季線再評估進場。`
+        summary: `已站回月線 (MA20)，反彈預備結構啟動（20年歷史 42% 續攻季線）；距季線仍差 ${Math.abs(ma60DiffPts)} 點，季線以下暫停加碼做多，靜待站回季線再評估。`
       };
     } else if (!ma60Allowed) {
       exposure = {
         tier: 'LOCKED_NO_LONG',
-        percent: '0% 空手觀望',
-        badge: '⛔ 季線以下・禁止做多',
+        badge: '⛔ 季線以下・暫停加碼做多',
         tone: 'danger',
         summary: (bias60Rank !== null && bias60Rank < 30)
-          ? `大趨勢處於「${weeklyState === 'defense' ? '防禦底倉區' : '警戒減碼區'}」，純價格落入 20 年「${biasTier.tag}」位階（PR${bias60Rank}）；未站回月線與季線前嚴守紀律不做多。`
-          : '目前價格位於日K季線 (MA60) 之下，嚴守「季線以下不做多」原則，空手防禦回撤。'
+          ? `大趨勢處於「${weeklyState === 'defense' ? '空頭防禦區' : '整理觀察區'}」，純價格落入 20 年「${biasTier.tag}」位階（PR${bias60Rank}）；核心部位續抱，但未站回季線 (MA60) 前嚴守紀律暫停加碼做多。`
+          : '目前價格位於日K季線 (MA60) 之下，核心部位續抱不理雜訊，嚴守季線以下暫停加碼做多原則。'
       };
     } else if (weeklyState === 'attack' && aboveMa20) {
       exposure = {
         tier: 'FULL_LONG',
-        percent: '80%–100% 進攻滿倉區',
-        badge: '🟢 進攻滿倉區・季線之上',
+        badge: '🟢 季線之上・多頭順勢區',
         tone: 'bull',
         summary: biasTier.level === 'overheat'
-          ? '站穩季線與周 10W/20W，但位階已入「過熱」區，續抱不追高並拉緊防回吐。'
-          : '站穩季線、周 10W 與 20W+1% 強勢帶，屬於中長週期順勢持股區間。'
+          ? '站穩季線與周 10W/20W，但位階已入「過熱」區，核心續抱、不追價加碼。'
+          : '站穩季線、周 10W 與 20W+1% 強勢帶，符合中長週期右側分批佈局區間。'
       };
     } else if (weeklyState === 'defense' || ma60Slope === 'down') {
       exposure = {
         tier: 'CAUTIOUS',
-        percent: '30%–50% 警戒試單',
-        badge: '🟡 站回季線・長線待確認',
+        badge: '🟡 季線之上・長線待確認',
         tone: 'warn',
-        summary: '已站上季線允許做多，但周 20W 尚未翻強，建議小倉位右側分批試單。'
+        summary: '已站上季線符合做多門檻，但周 20W 尚未翻強，可分批溫和評估、不急著追價。'
       };
     } else {
       exposure = {
         tier: 'MODERATE',
-        percent: '50%–70% 警戒減碼區',
-        badge: '🟡 警戒減碼區・季線之上',
+        badge: '🟡 季線之上・整理觀察區',
         tone: 'warn',
-        summary: '位於季線之上但處於周 20W 緩衝帶或跌破 10W，控制部位嚴防回吐。'
+        summary: '位於季線之上但處於周 20W 緩衝帶或跌破 10W，核心續抱並留意扣抵方向，拉回相對低再評估加碼。'
       };
     }
 
@@ -696,14 +691,14 @@ export class TaifexDataStore extends EventEmitter {
       {
         id: 'ma60_rule',
         isRule: true,
-        label: '【個人鐵律】日K 站上季線 (MA60) 才做多',
+        label: '【個人鐵律】日K 站上季線 (MA60) 才加碼做多',
         status: ma60Allowed ? 'pass' : 'block',
         detail: ma60 !== null
           ? (ma60Allowed
-            ? `已站上季線 +${Math.abs(ma60DiffPts)} 點 (+${bias60Pct}%)，放行做多`
+            ? `已站上季線 +${Math.abs(ma60DiffPts)} 點 (+${bias60Pct}%)，放行評估`
             : (aboveMa20
-              ? `反彈預備期（已站月線，仍低於季線 ${ma60DiffPts} 點），只看不做多`
-              : `低於季線 ${ma60DiffPts} 點 (${bias60Pct}%)，鎖定禁止做多`))
+              ? `反彈預備期（已站月線，仍低於季線 ${ma60DiffPts} 點），只看不加碼`
+              : `低於季線 ${ma60DiffPts} 點 (${bias60Pct}%)，暫停加碼做多`))
           : '資料不足'
       },
       {
