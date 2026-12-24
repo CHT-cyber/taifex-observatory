@@ -1,0 +1,14 @@
+{
+  "name": "taifex-observatory",
+  "version": "1.0.0",
+  "description": "台指期點數跳動觀測站 — TAIFEX MIS 即時日盤/夜盤報價、五分K/小時K/日K/周K、均線與扣抵值監控",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "build:pages": "node scripts/build-static-snapshot.mjs"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "lightweight-charts": "^4.2.2"
+  }
+}

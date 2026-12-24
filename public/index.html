@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="台指小貓">
+  <title>台指期純價格觀測站 · TAIFEX Observatory</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./favicon.png">
+  <link rel="apple-touch-icon" href="./icon-512.png">
+  <link rel="shortcut icon" href="./favicon.ico">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./vendor/lightweight-charts.js"></script>
+</head>
+<body class="scheme-tw">
+  <div class="app-shell">
+    <!-- Top Header / Command Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark">
+          <span class="pulse-dot" id="liveDot"></span>
+          <h1>台指期點數跳動觀測站</h1>
+        </div>
+        <span class="session-badge" id="sessionStatusBadge">連線中...</span>
+        <span class="clock-chip mono" id="taipeiClock">--:--:--</span>
+      </div>
+
+      <div class="controls-group">
+        <div class="segmented" id="productSelector" title="切換期貨商品">
+          <button class="seg-btn active" data-product="TX">大台指 TX</button>
+          <button class="seg-btn" data-product="MTX">小台指 MTX</button>
+          <button class="seg-btn" data-product="TMF">微台指 TMF</button>
+        </div>
+
+        <select id="contractSelect" class="select-input" title="選擇契約月份"></select>
+
+        <div class="sync-pill" id="syncStatusPill" title="期交所歷史資料同步狀態">
+          <span class="sync-dot"></span>
+          <span id="syncStatusText">載入資料...</span>
+        </div>
+
+        <button class="icon-btn" id="colorSchemeBtn" title="切換漲跌配色（台灣紅漲綠跌 / 國際綠漲紅跌）">紅漲綠跌</button>
+        <button class="icon-btn" id="soundToggleBtn" title="點數跳動提示音">靜音</button>
+      </div>
+    </header>
+
+    <!-- Hero Real-Time Ticker Strip -->
+    <section class="hero-strip">
+      <div class="hero-main">
+        <div class="hero-session-tabs">
+          <button class="mini-tab active" data-quote-view="auto" id="qvAuto">即時</button>
+          <button class="mini-tab" data-quote-view="afterhours" id="qvAh">夜盤</button>
+          <button class="mini-tab" data-quote-view="regular" id="qvReg">日盤</button>
+          <span class="symbol-tag mono" id="activeSymbolTag">--</span>
+        </div>
+
+        <div class="price-row">
+          <div class="live-price mono" id="livePrice">--</div>
+          <div class="price-meta">
+            <div class="change-line mono">
+              <span id="liveDiff">--</span>
+              <span id="liveDiffRate">(--%)</span>
+            </div>
+            <div class="tick-jump-badge mono" id="tickJumpBadge">等待跳動</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-stats">
+        <div class="stat-item">
+          <span class="stat-label">開盤</span>
+          <span class="stat-val mono" id="statOpen">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">最高</span>
+          <span class="stat-val mono up-text" id="statHigh">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">最低</span>
+          <span class="stat-val mono down-text" id="statLow">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">參考價</span>
+          <span class="stat-val mono" id="statRef">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">總成交量</span>
+          <span class="stat-val mono" id="statVol">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">振幅</span>
+          <span class="stat-val mono" id="statAmp">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">未平倉 (OI)</span>
+          <span class="stat-val mono" id="statOI">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">漲停 / 跌停</span>
+          <span class="stat-val mono small-val" id="statLimit">-- / --</span>
+        </div>
+      </div>
+
+      <div class="hero-side-cards">
+        <div class="mini-card">
+          <div class="mini-card-head">
+            <span>臺指現貨</span>
+            <span class="basis-pill mono" id="basisBadge">價差 --</span>
+          </div>
+          <div class="mini-card-body mono">
+            <strong id="spotPrice">--</strong>
+            <span id="spotDiff">--</span>
+          </div>
+        </div>
+
+        <div class="mini-card dual-session-card">
+          <div class="dual-row">
+            <span class="tag-day">日盤</span>
+            <span class="mono" id="dayMiniPrice">--</span>
+            <span class="mono" id="dayMiniDiff">--</span>
+          </div>
+          <div class="dual-row">
+            <span class="tag-night">夜盤</span>
+            <span class="mono" id="nightMiniPrice">--</span>
+            <span class="mono" id="nightMiniDiff">--</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRIMARY: Medium/Long-Term Pure-Price Regime & MA60 Discipline Panel (Full-Width Top Section) -->
+    <section class="regime-panel" id="regimePanel">
+      <div class="regime-banner tone-danger" id="regimeBanner">
+        <div class="regime-banner-left">
+          <span class="regime-pill" id="regimeBadge">計算季線紀律中...</span>
+          <span class="regime-exposure mono" id="regimeExposure">--</span>
+        </div>
+        <div class="regime-summary" id="regimeSummary">純價格判讀大盤位階與季線 (MA60) 紀律狀態...</div>
+      </div>
+
+      <div class="regime-grid">
+        <!-- Card 1: Big-Trend Water-Level Traffic Light -->
+        <div class="regime-card">
+          <div class="subcard-title">
+            <span>大趨勢水位燈號（周K 10W / 20W）</span>
+            <div class="quick-tf-links">
+              <button class="tiny-link" data-jump-tf="1d">看日K</button>
+              <button class="tiny-link" data-jump-tf="1w">看周K</button>
+            </div>
+          </div>
+          <div class="traffic-strip" id="trafficLights">
+            <span class="light-pill light-attack" data-light="attack">進攻滿倉區</span>
+            <span class="light-pill light-caution" data-light="caution">警戒減碼區</span>
+            <span class="light-pill light-defense" data-light="defense">防禦底倉區</span>
+          </div>
+          <div class="metric-kv-list mono" id="regimeTrendMetrics">
+            <div class="empty-cell">載入均線趨勢...</div>
+          </div>
+        </div>
+
+        <!-- Card 2: 15Y Pure-Price Position Gauges -->
+        <div class="regime-card">
+          <div class="subcard-title">
+            <span>純價格位階尺（15年歷史百分位）</span>
+            <span class="subcard-meta" id="benchmarkMeta">2011–2026 TX</span>
+          </div>
+          <div class="gauge-list mono" id="regimeGauges">
+            <div class="empty-cell">計算歷史百分位...</div>
+          </div>
+        </div>
+
+        <!-- Card 3: Right-Side Re-Entry Checklist (3 Green Lights + MA60 Rule) -->
+        <div class="regime-card">
+          <div class="subcard-title">
+            <span>右側接回檢查表（三道綠燈）</span>
+            <span class="green-count-pill mono" id="greenLightCounter">0/3 綠燈</span>
+          </div>
+          <div class="checklist-list" id="regimeChecklist">
+            <div class="empty-cell">檢核條件中...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left: K-Line Chart + Deduction Dashboard -->
+      <section class="chart-column">
+        <!-- Chart Controls Toolbar -->
+        <div class="chart-toolbar">
+          <div class="toolbar-left">
+            <div class="segmented" id="tfSelector">
+              <button class="seg-btn" data-tf="5m">5分K</button>
+              <button class="seg-btn" data-tf="1h">小時K</button>
+              <button class="seg-btn active" data-tf="1d">日K</button>
+              <button class="seg-btn" data-tf="1w">周K</button>
+            </div>
+
+            <div class="segmented" id="sessionFilter">
+              <button class="seg-btn active" data-session="all">全盤 (日+夜)</button>
+              <button class="seg-btn" data-session="regular">僅日盤</button>
+              <button class="seg-btn" data-session="afterhours">僅夜盤</button>
+            </div>
+          </div>
+
+          <div class="toolbar-right">
+            <div class="ma-toggles" id="maToggles"></div>
+            <button class="tool-btn regime-btn active" id="toggleMa60Zone" title="於日K標註「季線 (MA60) 以下不做多」防禦區間，於周K標註 20W 以下防禦區">季線禁多區</button>
+            <button class="tool-btn active" id="toggleDeductMarkers" title="在 K 線上標註各均線扣抵位置">扣抵標記</button>
+            <button class="tool-btn" id="toggleDeductLines" title="在圖表顯示所有啟用均線的扣抵價位水平線">扣抵線</button>
+            <button class="tool-btn" id="maSettingsBtn" title="自訂均線週期">⚙ 均線設定</button>
+            <button class="tool-btn" id="resetZoomBtn" title="重置圖表縮放">重置</button>
+          </div>
+        </div>
+
+        <!-- Custom MA Popover -->
+        <div class="ma-popover hidden" id="maPopover">
+          <div class="popover-head">
+            <span>自訂均線週期 (SMA)</span>
+            <button class="close-btn" id="closeMaPopover">✕</button>
+          </div>
+          <div class="popover-grid" id="maConfigInputs"></div>
+          <div class="popover-actions">
+            <button class="btn-secondary" id="resetMaDefaults">恢復預設 (5/10/20/60/120)</button>
+            <button class="btn-primary" id="applyMaConfig">套用設定</button>
+          </div>
+        </div>
+
+        <!-- Candlestick Chart Container -->
+        <div class="chart-stage">
+          <div class="chart-legend mono" id="chartLegend">
+            <span class="legend-time" id="legTime">--</span>
+            <span class="legend-rule hidden" id="legRuleBadge">季線以下・禁止做多</span>
+            <span>開 <b id="legO">--</b></span>
+            <span>高 <b id="legH">--</b></span>
+            <span>低 <b id="legL">--</b></span>
+            <span>收 <b id="legC">--</b></span>
+            <span>量 <b id="legV">--</b></span>
+            <span class="legend-mas" id="legMAs"></span>
+          </div>
+          <div id="chartContainer" class="chart-canvas"></div>
+        </div>
+
+        <!-- Deduction Value & MA Observatory Panel -->
+        <div class="deduction-panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <h2>均線與扣抵值即時監控</h2>
+              <span class="panel-sub" id="deductionScopeLabel">日K · 全盤 (日+夜) · 點擊任一均線列可於圖表高亮扣抵價位線</span>
+            </div>
+            <div class="deduct-mode-switch">
+              <span class="hint-text">扣抵值 = 均線即將扣掉的歷史收盤價（現價 &gt; 扣抵值 → 均線上揚助漲）</span>
+            </div>
+          </div>
+          <div class="deduction-table-wrap">
+            <table class="deduction-table">
+              <thead>
+                <tr>
+                  <th>均線</th>
+                  <th>目前均線值</th>
+                  <th>斜率</th>
+                  <th>乖離率</th>
+                  <th>當根扣抵值 (維持上揚)</th>
+                  <th>現價距當根扣抵</th>
+                  <th>下根預估扣抵值 (下根方向)</th>
+                  <th>現價距下根扣抵</th>
+                  <th>趨勢研判</th>
+                </tr>
+              </thead>
+              <tbody id="deductionTbody">
+                <tr><td colspan="9" class="empty-cell">計算均線與扣抵值中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Order Book + Tick Momentum + Live Tick Tape -->
+      <aside class="side-column">
+        <!-- 5-Level Order Book -->
+        <div class="side-card orderbook-card">
+          <div class="side-card-head">
+            <h3>最佳五檔報價</h3>
+            <span class="spread-badge mono" id="spreadBadge">價差 --</span>
+          </div>
+
+          <div class="book-header mono">
+            <span>買進量</span>
+            <span>買進價</span>
+            <span>賣出價</span>
+            <span>賣出量</span>
+          </div>
+
+          <div class="book-rows mono" id="orderBookRows"></div>
+
+          <div class="imbalance-wrap">
+            <div class="imbalance-labels mono">
+              <span class="up-text">委買 <b id="bidUnitTotal">--</b> 口 (<span id="bidCountTotal">--</span>筆)</span>
+              <span class="down-text">委賣 <b id="askUnitTotal">--</b> 口 (<span id="askCountTotal">--</span>筆)</span>
+            </div>
+            <div class="imbalance-bar">
+              <div class="imbalance-bid" id="imbalanceBidBar" style="width: 50%"></div>
+              <div class="imbalance-ask" id="imbalanceAskBar" style="width: 50%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Tick Tape + Sparkline -->
+        <div class="side-card tape-card">
+          <div class="side-card-head">
+            <h3>即時點數跳動明細</h3>
+            <span class="tape-meta mono" id="lastUpdateBadge">--</span>
+          </div>
+
+          <div class="sparkline-box">
+            <canvas id="tickSparkline" width="320" height="54"></canvas>
+          </div>
+
+          <div class="tape-header mono">
+            <span>時間</span>
+            <span>成交價</span>
+            <span>跳動</span>
+            <span>單量</span>
+          </div>
+          <div class="tape-list mono" id="tickTapeList">
+            <div class="empty-cell">等待即時點數跳動...</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

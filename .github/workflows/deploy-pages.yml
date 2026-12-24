@@ -1,0 +1,66 @@
+name: 更新期交所行情並發佈 GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+  schedule:
+    # 台灣時間 (UTC+8) 週一～週五：
+    # 日盤盤中與收盤：09:05, 10:05, 11:05, 12:05, 13:05, 13:55 (UTC 01:05..05:55)
+    # 夜盤開盤、晚間與收盤：15:30, 21:30, 次日 05:15 (UTC 07:30, 13:30, 21:15)
+    - cron: "5 1,2,3,4,5 * * 1-5"
+    - cron: "55 5 * * 1-5"
+    - cron: "30 7,13 * * 1-5"
+    - cron: "15 21 * * 1-5"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Fetch latest TAIFEX data & build static site
+        run: node scripts/build-static-snapshot.mjs
+
+      - name: Persist updated daily TX cache to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet data/daily_cache_TX.json; then
+            git add data/daily_cache_TX.json
+            git commit -m "chore: update daily TX cache [skip ci]"
+            git push
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist-pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
