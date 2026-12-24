@@ -568,11 +568,17 @@
     updateLegendForIndex(candles.length - 1);
 
     if (fitView && candles.length > 0) {
-      const visibleBars = Math.min(candles.length, state.tf === '5m' ? 110 : state.tf === '1h' ? 85 : 95);
-      chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, candles.length - visibleBars),
-        to: candles.length + 14
-      });
+      const total = candles.length;
+      const visibleBars = Math.min(total, state.tf === '5m' ? 110 : state.tf === '1h' ? 85 : 95);
+      const applyRange = () => {
+        if (!chart || state.candles.length !== total) return;
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, total - visibleBars),
+          to: total + 14
+        });
+      };
+      applyRange();
+      requestAnimationFrame(applyRange);
     }
   }
 
