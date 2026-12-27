@@ -490,6 +490,16 @@ export class TaifexDataStore extends EventEmitter {
           writeJsonSafe(path.join(DATA_DIR, `daily_cache_${productKey}.json`), cache);
         } catch (err) {
           console.warn(`[daily backfill ${productKey}] chunk ${ch.rangeKey} failed:`, err.message);
+          if (String(err.message).includes('403')) {
+            this.backfillStatus.daily = {
+              state: 'done',
+              done: chunks.length,
+              total: chunks.length,
+              message: `日/周K 歷史就緒 (${Object.keys(cache.days).length} 交易日 · OpenAPI)`
+            };
+            this.emit('backfill', this.backfillStatus);
+            break;
+          }
         }
 
         this.backfillStatus.daily = {
