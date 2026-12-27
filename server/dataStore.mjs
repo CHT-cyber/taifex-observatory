@@ -17,6 +17,12 @@ import {
   buildDailyCandles,
   aggregateWeeklyCandles
 } from './candleEngine.mjs';
+import {
+  YAHOO_SYMBOL_MAP,
+  fetchYahooFuturesSnapshot,
+  fetchYahooIntraday1M,
+  fetchOpenApiDailyFut
+} from './yahooApi.mjs';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 
@@ -124,10 +130,51 @@ export class TaifexDataStore extends EventEmitter {
 
     this.lastPollError = null;
     this.lastUpdateTs = null;
+    this.liveSource = 'yahoo'; // 'mis' | 'yahoo'
+    this._misBlockedUntil = 0;
     this._pollTimer = null;
     this._chart1MTimer = null;
     this._contractsTimer = null;
     this._backfillRunning = { daily: new Set(), intraday: false };
+  }
+
+  _buildLatestDailySyntheticQuote(productKey, sess) {
+    const days = this.dailyCache[productKey]?.days || {};
+    const dates = Object.keys(days).sort();
+    for (let i = dates.length - 1; i >= 0; i--) {
+      const d = dates[i];
+      const bar = days[d]?.[sess];
+      if (bar && bar.close > 0) {
+        // Find previous trading day's close for reference price
+        let refClose = bar.open;
+        for (let j = i - 1; j >= 0; j--) {
+          const prev = days[dates[j]]?.regular || days[dates[j]]?.afterhours;
+          if (prev && prev.close > 0) { refClose = prev.close; break; }
+        }
+        const diff = bar.close - refClose;
+        const diffRate = refClose > 0 ? (diff / refClose) * 100 : 0;
+        const cfg = YAHOO_SYMBOL_MAP[productKey] || YAHOO_SYMBOL_MAP.TX;
+        return {
+          SymbolID: `${cfg.symbol}`,
+          DispCName: cfg.name,
+          DispEName: cfg.enName,
+          Status: 'TC',
+          COpenPrice: String(bar.open),
+          CHighPrice: String(bar.high),
+          CLowPrice: String(bar.low),
+          CLastPrice: String(bar.close),
+          CRefPrice: String(refClose),
+          CDiff: diff.toFixed(2),
+          CDiffRate: diffRate.toFixed(2),
+          CTotalVolume: String(bar.volume || 0),
+          OpenInterest: bar.oi ? String(bar.oi) : '',
+          CDate: d.replace(/-/g, ''),
+          CTime: sess === 'regular' ? '134500' : '050000',
+          _source: 'openapi'
+        };
+      }
+    }
+    return null;
   }
 
   getActiveSymbols() {
@@ -203,28 +250,79 @@ export class TaifexDataStore extends EventEmitter {
   }
 
   async refreshContracts(productKey = this.activeProduct) {
-    try {
-      const snap = await fetchContractsSnapshot(productKey);
-      if (snap.spot) this.spotQuote = snap.spot;
-      this.contracts[productKey] = {
-        reg: snap.regContracts,
-        ah: snap.ahContracts
-      };
-      this.lastPollError = null;
-    } catch (err) {
-      this.lastPollError = err.message;
-      console.warn('[contracts] refresh failed:', err.message);
+    if (Date.now() >= this._misBlockedUntil) {
+      try {
+        const snap = await fetchContractsSnapshot(productKey);
+        if (snap.spot) this.spotQuote = snap.spot;
+        if (snap.regContracts.length > 0 || snap.ahContracts.length > 0) {
+          this.contracts[productKey] = {
+            reg: snap.regContracts,
+            ah: snap.ahContracts
+          };
+          this.liveSource = 'mis';
+          this.lastPollError = null;
+          return;
+        }
+      } catch (err) {
+        if (String(err.message).includes('403')) {
+          this._misBlockedUntil = Date.now() + 10 * 60 * 1000;
+          console.warn('[contracts] TAIFEX MIS returned 403 (Cloudflare); switching seamlessly to Yahoo Taiwan WTX& + TAIFEX OpenAPI.');
+        } else {
+          console.warn('[contracts] MIS refresh failed, falling back to Yahoo:', err.message);
+        }
+      }
     }
+
+    // Fallback to Yahoo Taiwan front-month contract definition
+    const yCfg = YAHOO_SYMBOL_MAP[productKey] || YAHOO_SYMBOL_MAP.TX;
+    this.contracts[productKey] = {
+      reg: [{ SymbolID: yCfg.symbol, DispCName: yCfg.name, DispEName: yCfg.enName }],
+      ah: [{ SymbolID: yCfg.symbol, DispCName: yCfg.name, DispEName: yCfg.enName }]
+    };
+    this.liveSource = 'yahoo';
   }
 
   async pollLiveDetail() {
-    const { regSym, ahSym } = this.getActiveSymbols();
-    const syms = [regSym, ahSym].filter(Boolean);
-    if (syms.length === 0) return;
+    let regQ = null;
+    let ahQ = null;
 
-    const list = await fetchQuoteDetail(syms);
-    const regQ = list.find(q => q.SymbolID === regSym) || null;
-    const ahQ = list.find(q => q.SymbolID === ahSym) || null;
+    const tryMis = (this.liveSource === 'mis' && Date.now() >= this._misBlockedUntil);
+    if (tryMis) {
+      try {
+        const { regSym, ahSym } = this.getActiveSymbols();
+        const syms = [regSym, ahSym].filter(s => s && !s.endsWith('&'));
+        if (syms.length > 0) {
+          const list = await fetchQuoteDetail(syms);
+          regQ = list.find(q => q.SymbolID === regSym) || null;
+          ahQ = list.find(q => q.SymbolID === ahSym) || null;
+        }
+      } catch (err) {
+        if (String(err.message).includes('403')) {
+          this._misBlockedUntil = Date.now() + 10 * 60 * 1000;
+        }
+        this.liveSource = 'yahoo';
+      }
+    }
+
+    // Use Yahoo Taiwan WTX& / WMT& / WTM& + ^TWII whenever MIS is unavailable or blocked
+    if (!regQ && !ahQ) {
+      const ySnap = await fetchYahooFuturesSnapshot(this.activeProduct);
+      if (ySnap.spot) this.spotQuote = ySnap.spot;
+      if (ySnap.quote) {
+        if (ySnap.session === 'regular') {
+          regQ = ySnap.quote;
+          if (!this.liveDetail.afterhours) {
+            ahQ = this._buildLatestDailySyntheticQuote(this.activeProduct, 'afterhours');
+          }
+        } else {
+          ahQ = ySnap.quote;
+          if (!this.liveDetail.regular) {
+            regQ = this._buildLatestDailySyntheticQuote(this.activeProduct, 'regular');
+          }
+        }
+      }
+      this.liveSource = 'yahoo';
+    }
 
     if (regQ) this.liveDetail.regular = regQ;
     if (ahQ) this.liveDetail.afterhours = ahQ;
@@ -290,29 +388,42 @@ export class TaifexDataStore extends EventEmitter {
   }
 
   async refreshLive1M() {
-    const { regSym, ahSym } = this.getActiveSymbols();
-    const tasks = [];
-    if (regSym) {
-      tasks.push(
-        fetchChartData1M(regSym)
-          .then(rt => {
-            const parsed = parseMis1MTicks(rt, 'regular');
-            if (parsed.length > 0) this.live1M.regular = parsed;
-          })
-          .catch(() => {})
-      );
+    if (this.liveSource === 'mis' && Date.now() >= this._misBlockedUntil) {
+      const { regSym, ahSym } = this.getActiveSymbols();
+      let gotAny = false;
+      const tasks = [];
+      if (regSym && !regSym.endsWith('&')) {
+        tasks.push(
+          fetchChartData1M(regSym)
+            .then(rt => {
+              const parsed = parseMis1MTicks(rt, 'regular');
+              if (parsed.length > 0) { this.live1M.regular = parsed; gotAny = true; }
+            })
+            .catch(() => {})
+        );
+      }
+      if (ahSym && !ahSym.endsWith('&')) {
+        tasks.push(
+          fetchChartData1M(ahSym)
+            .then(rt => {
+              const parsed = parseMis1MTicks(rt, 'afterhours');
+              if (parsed.length > 0) { this.live1M.afterhours = parsed; gotAny = true; }
+            })
+            .catch(() => {})
+        );
+      }
+      await Promise.all(tasks);
+      if (gotAny) return;
     }
-    if (ahSym) {
-      tasks.push(
-        fetchChartData1M(ahSym)
-          .then(rt => {
-            const parsed = parseMis1MTicks(rt, 'afterhours');
-            if (parsed.length > 0) this.live1M.afterhours = parsed;
-          })
-          .catch(() => {})
-      );
+
+    // Fallback to Yahoo Taiwan 1-minute bars (covers active night & day sessions cleanly)
+    try {
+      const y1m = await fetchYahooIntraday1M(this.activeProduct);
+      if (y1m.regular.length > 0) this.live1M.regular = y1m.regular;
+      if (y1m.afterhours.length > 0) this.live1M.afterhours = y1m.afterhours;
+    } catch (err) {
+      console.warn('[1M chart] Yahoo fallback failed:', err.message);
     }
-    await Promise.all(tasks);
   }
 
   /**
@@ -325,6 +436,17 @@ export class TaifexDataStore extends EventEmitter {
     try {
       const cache = this.dailyCache[productKey] || { days: {}, fetchedRanges: [] };
       this.dailyCache[productKey] = cache;
+
+      // Always sync latest trading day via official TAIFEX OpenAPI (sanctioned JSON, zero Cloudflare!)
+      try {
+        const latestOpenApi = await fetchOpenApiDailyFut(productKey);
+        if (Object.keys(latestOpenApi).length > 0) {
+          Object.assign(cache.days, latestOpenApi);
+          writeJsonSafe(path.join(DATA_DIR, `daily_cache_${productKey}.json`), cache);
+        }
+      } catch (err) {
+        console.warn(`[daily backfill ${productKey}] OpenAPI sync failed:`, err.message);
+      }
 
       const nowTaipei = new Date(Date.now() + 8 * 3600 * 1000);
       const chunks = [];

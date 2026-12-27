@@ -8,6 +8,11 @@ import {
   fetchHistoricalDailyChunk
 } from '../server/taifexApi.mjs';
 import {
+  fetchYahooFuturesSnapshot,
+  fetchYahooIntraday1M,
+  fetchOpenApiDailyFut
+} from '../server/yahooApi.mjs';
+import {
   parseMis1MTicks,
   merge1MBars,
   aggregateIntraday,
@@ -49,166 +54,94 @@ function copyDirRecursive(src, dst) {
   }
 }
 
-function toNum(v) {
-  if (v === undefined || v === null) return null;
-  const s = String(v).replace(/,/g, '').trim();
-  if (!s || s === '-') return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
-}
-
-/**
- * Fallback official TAIFEX OpenAPI (single latest day JSON) in case futDataDown CSV is blocked from cloud IP.
- */
-async function fetchOpenApiLatestTX() {
-  const res = await fetch('https://openapi.taifex.com.tw/v1/DailyMarketReportFut', {
-    headers: { 'User-Agent': 'Mozilla/5.0' }
-  });
-  if (!res.ok) throw new Error(`OpenAPI HTTP ${res.status}`);
-  const rows = await res.json();
-  if (!Array.isArray(rows)) return {};
-
-  const grouped = new Map();
-  for (const r of rows) {
-    if (String(r.Contract || '').trim() !== 'TX') continue;
-    const expiry = String(r['ContractMonth(Week)'] || '').trim();
-    if (!expiry || expiry.includes('/')) continue;
-    const rawDate = String(r.Date || '').trim();
-    if (rawDate.length !== 8) continue;
-    const dateStr = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
-    const sessionRaw = String(r.TradingSession || '').trim();
-    const session = sessionRaw === 'Regular' || sessionRaw === '一般'
-      ? 'regular'
-      : (sessionRaw === 'After-Hours' || sessionRaw === '盤後' ? 'afterhours' : null);
-    if (!session) continue;
-
-    const open = toNum(r.Open);
-    const high = toNum(r.High);
-    const low = toNum(r.Low);
-    const close = toNum(r.Last);
-    const volume = toNum(r.Volume) || 0;
-    if (open === null || high === null || low === null || close === null) continue;
-
-    const key = `${dateStr}|${session}`;
-    if (!grouped.has(key)) grouped.set(key, []);
-    grouped.get(key).push({
-      date: dateStr,
-      expiry,
-      open,
-      high,
-      low,
-      close,
-      volume,
-      settlement: toNum(r.SettlementPrice),
-      oi: toNum(r.OpenInterest) || 0
-    });
-  }
-
-  const out = {};
-  for (const [key, list] of grouped.entries()) {
-    const [dateStr, session] = key.split('|');
-    list.sort((a, b) => (b.volume - a.volume) || a.expiry.localeCompare(b.expiry));
-    if (!out[dateStr]) out[dateStr] = { regular: null, afterhours: null };
-    out[dateStr][session] = list[0];
-  }
-  return out;
-}
-
 async function main() {
   const nowInfo = formatTaipeiNow();
-  console.log(`[static-build] Starting TAIFEX snapshot build at Taipei ${nowInfo.full}`);
+  console.log(`[static-build] Starting snapshot build at Taipei ${nowInfo.full}`);
 
   const store = new TaifexDataStore();
 
-  // 1. Update recent 28-day official TX daily data into data/daily_cache_TX.json
-  const nowTaipei = new Date(Date.now() + 8 * 3600 * 1000);
-  const startDt = new Date(nowTaipei.getTime() - 28 * 86400000);
-  const startStr = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
-  const endStr = nowInfo.ymd;
-
+  // 1. Update daily TX cache via Official TAIFEX OpenAPI (zero Cloudflare) + optional futDataDown
   let dailyUpdated = false;
   try {
-    const recentChunk = await fetchHistoricalDailyChunk(startStr, endStr, 'TX');
+    const latestOpenApi = await fetchOpenApiDailyFut('TX');
+    const count = Object.keys(latestOpenApi).length;
+    if (count > 0) {
+      Object.assign(store.dailyCache.TX.days, latestOpenApi);
+      dailyUpdated = true;
+      console.log(`[static-build] Updated ${count} daily TX records via TAIFEX OpenAPI`);
+    }
+  } catch (err) {
+    console.warn('[static-build] TAIFEX OpenAPI failed:', err.message);
+  }
+
+  try {
+    const nowTaipei = new Date(Date.now() + 8 * 3600 * 1000);
+    const startDt = new Date(nowTaipei.getTime() - 28 * 86400000);
+    const startStr = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+    const recentChunk = await fetchHistoricalDailyChunk(startStr, nowInfo.ymd, 'TX');
     const count = Object.keys(recentChunk).length;
     if (count > 0) {
       Object.assign(store.dailyCache.TX.days, recentChunk);
       dailyUpdated = true;
-      console.log(`[static-build] Updated ${count} daily TX records via futDataDown (${startStr} ~ ${endStr})`);
+      console.log(`[static-build] Merged ${count} daily TX records via futDataDown`);
     }
   } catch (err) {
-    console.warn('[static-build] futDataDown failed, trying OpenAPI fallback:', err.message);
-  }
-
-  if (!dailyUpdated) {
-    try {
-      const latestOpenApi = await fetchOpenApiLatestTX();
-      const count = Object.keys(latestOpenApi).length;
-      if (count > 0) {
-        Object.assign(store.dailyCache.TX.days, latestOpenApi);
-        dailyUpdated = true;
-        console.log(`[static-build] Updated ${count} daily TX records via OpenAPI fallback`);
-      }
-    } catch (err) {
-      console.warn('[static-build] OpenAPI fallback failed:', err.message);
-    }
+    console.warn('[static-build] futDataDown skipped (expected if Cloudflare active):', err.message);
   }
 
   if (dailyUpdated) {
-    const dailyFile = path.join(DATA_DIR, 'daily_cache_TX.json');
-    fs.writeFileSync(dailyFile, JSON.stringify(store.dailyCache.TX));
+    fs.writeFileSync(path.join(DATA_DIR, 'daily_cache_TX.json'), JSON.stringify(store.dailyCache.TX));
   }
 
-  // 2. Fetch live MIS quotes & today's 1m bars (best-effort; never fail build if MIS unreachable)
+  // 2. Fetch live/after-hours quotes + 1m intraday candles:
+  //    Try Yahoo Taiwan WTX& + ^TWII first (reliable, zero Cloudflare, includes latest night & day session!),
+  //    and supplement with TAIFEX MIS if available.
   try {
-    const snap = await fetchContractsSnapshot('TX');
-    if (snap.spot) store.spotQuote = snap.spot;
-    store.contracts.TX = { reg: snap.regContracts, ah: snap.ahContracts };
-    const { regSym, ahSym } = store.getActiveSymbols();
-    const syms = [regSym, ahSym].filter(Boolean);
-    if (syms.length > 0) {
-      const details = await fetchQuoteDetail(syms);
-      store.liveDetail.regular = details.find(q => q.SymbolID === regSym) || null;
-      store.liveDetail.afterhours = details.find(q => q.SymbolID === ahSym) || null;
-      console.log(`[static-build] MIS live quotes OK: reg=${store.liveDetail.regular?.CLastPrice || '-'}, ah=${store.liveDetail.afterhours?.CLastPrice || '-'}`);
+    const ySnap = await fetchYahooFuturesSnapshot('TX');
+    if (ySnap.spot) store.spotQuote = ySnap.spot;
+    if (ySnap.quote) {
+      if (ySnap.session === 'regular') {
+        store.liveDetail.regular = ySnap.quote;
+        store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote('TX', 'afterhours');
+      } else {
+        store.liveDetail.afterhours = ySnap.quote;
+        store.liveDetail.regular = store._buildLatestDailySyntheticQuote('TX', 'regular');
+      }
+      console.log(`[static-build] Yahoo WTX& OK (${ySnap.session}): last=${ySnap.quote.CLastPrice}, spot=${store.spotQuote?.CLastPrice}`);
     }
-    if (regSym) {
-      const rt = await fetchChartData1M(regSym).catch(() => null);
-      if (rt) store.live1M.regular = parseMis1MTicks(rt, 'regular');
-    }
-    if (ahSym) {
-      const rt = await fetchChartData1M(ahSym).catch(() => null);
-      if (rt) store.live1M.afterhours = parseMis1MTicks(rt, 'afterhours');
-    }
+    const y1m = await fetchYahooIntraday1M('TX');
+    if (y1m.regular.length > 0) store.live1M.regular = y1m.regular;
+    if (y1m.afterhours.length > 0) store.live1M.afterhours = y1m.afterhours;
+    console.log(`[static-build] Yahoo 1M bars OK: reg=${y1m.regular.length}, ah=${y1m.afterhours.length}`);
   } catch (err) {
-    console.warn('[static-build] MIS live fetch skipped:', err.message);
+    console.warn('[static-build] Yahoo WTX& failed, trying TAIFEX MIS:', err.message);
+    try {
+      const snap = await fetchContractsSnapshot('TX');
+      if (snap.spot) store.spotQuote = snap.spot;
+      store.contracts.TX = { reg: snap.regContracts, ah: snap.ahContracts };
+      const { regSym, ahSym } = store.getActiveSymbols();
+      const syms = [regSym, ahSym].filter(Boolean);
+      if (syms.length > 0) {
+        const details = await fetchQuoteDetail(syms);
+        store.liveDetail.regular = details.find(q => q.SymbolID === regSym) || null;
+        store.liveDetail.afterhours = details.find(q => q.SymbolID === ahSym) || null;
+      }
+      if (regSym) {
+        const rt = await fetchChartData1M(regSym).catch(() => null);
+        if (rt) store.live1M.regular = parseMis1MTicks(rt, 'regular');
+      }
+      if (ahSym) {
+        const rt = await fetchChartData1M(ahSym).catch(() => null);
+        if (rt) store.live1M.afterhours = parseMis1MTicks(rt, 'afterhours');
+      }
+    } catch (misErr) {
+      console.warn('[static-build] MIS fallback also skipped:', misErr.message);
+    }
   }
 
-  // Fallback TAIEX Spot (^TWII) if MIS spot was empty so 正/逆價差 always displays cleanly
-  if (!store.spotQuote || !(Number(store.spotQuote.CLastPrice || store.spotQuote.CRefPrice) > 0)) {
-    try {
-      const yRes = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=5d&interval=1d', {
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      });
-      if (yRes.ok) {
-        const yj = await yRes.json();
-        const meta = yj?.chart?.result?.[0]?.meta;
-        const price = Number(meta?.regularMarketPrice);
-        const prev = Number(meta?.chartPreviousClose || meta?.previousClose);
-        if (Number.isFinite(price) && price > 0) {
-          const diff = Number.isFinite(prev) && prev > 0 ? price - prev : 0;
-          const rate = Number.isFinite(prev) && prev > 0 ? (diff / prev) * 100 : 0;
-          store.spotQuote = {
-            SymbolID: 'TXF-S',
-            DispCName: '臺指現貨',
-            CLastPrice: price.toFixed(2),
-            CRefPrice: (prev || price).toFixed(2),
-            CDiff: diff.toFixed(2),
-            CDiffRate: rate.toFixed(2)
-          };
-          console.log(`[static-build] Fallback spot via ^TWII: ${price.toFixed(2)}`);
-        }
-      }
-    } catch {}
+  // Ensure regular quote exists from daily cache if still missing
+  if (!store.liveDetail.regular) {
+    store.liveDetail.regular = store._buildLatestDailySyntheticQuote('TX', 'regular');
   }
 
   // 3. Assemble static snapshot payload
@@ -219,32 +152,6 @@ async function main() {
     intraday: { state: 'done', done: 1, total: 1, message: `更新時間 ${nowInfo.full}` }
   };
 
-  // Fallback synthetic quote from latest daily bar if MIS was unreachable (so hero strip still renders cleanly!)
-  const dailyAll = buildDailyCandles(
-    store.dailyCache.TX.days,
-    'all',
-    store.liveDetail.regular,
-    store.liveDetail.afterhours
-  );
-  if (!bootstrap.regular && dailyAll.length >= 2) {
-    const lastD = dailyAll[dailyAll.length - 1];
-    const prevD = dailyAll[dailyAll.length - 2];
-    bootstrap.regular = {
-      SymbolID: 'TX-DAILY',
-      DispCName: '臺指期近月',
-      DispEName: 'TX',
-      COpenPrice: String(lastD.open),
-      CHighPrice: String(lastD.high),
-      CLowPrice: String(lastD.low),
-      CLastPrice: String(lastD.close),
-      CRefPrice: String(prevD.close),
-      CTotalVolume: String(lastD.volume || 0),
-      CDate: lastD.time.replace(/-/g, ''),
-      CTime: '134500'
-    };
-  }
-
-  // Build intraday bars (today's MIS 1m bars if present)
   const merged1m = merge1MBars(
     [],
     store.live1M.regular,
@@ -287,16 +194,14 @@ async function main() {
   fs.mkdirSync(distDataDir, { recursive: true });
   fs.writeFileSync(path.join(distDataDir, 'snapshot.json'), JSON.stringify(snapshot));
 
-  // Also write public/data/snapshot.json for local static preview testing
   const pubDataDir = path.join(PUBLIC_DIR, 'data');
   fs.mkdirSync(pubDataDir, { recursive: true });
   fs.writeFileSync(path.join(pubDataDir, 'snapshot.json'), JSON.stringify(snapshot));
 
-  // Add .nojekyll so GitHub Pages serves everything cleanly
   fs.writeFileSync(path.join(DIST_DIR, '.nojekyll'), '');
 
   const snapBytes = fs.statSync(path.join(distDataDir, 'snapshot.json')).size;
-  console.log(`[static-build] Built dist-pages/ successfully! snapshot.json = ${(snapBytes / 1024).toFixed(1)} KB, 1d=${candles['1d'].all.length} bars, 1w=${candles['1w'].all.length} bars, 5m=${candles['5m'].all.length} bars`);
+  console.log(`[static-build] Built dist-pages/ OK! snapshot.json=${(snapBytes / 1024).toFixed(1)} KB, latest1d=${candles['1d'].all.slice(-1)[0]?.time} (${candles['1d'].all.slice(-1)[0]?.close}), 5m=${candles['5m'].all.length} bars`);
 }
 
 main().catch(err => {
