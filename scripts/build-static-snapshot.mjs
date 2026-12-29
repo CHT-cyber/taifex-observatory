@@ -54,71 +54,47 @@ function copyDirRecursive(src, dst) {
   }
 }
 
-async function main() {
-  const nowInfo = formatTaipeiNow();
-  console.log(`[static-build] Starting snapshot build at Taipei ${nowInfo.full}`);
-
+async function buildProductSnapshot(productKey, baseDailyDays, nowInfo) {
   const store = new TaifexDataStore();
+  store.activeProduct = productKey;
 
-  // 1. Update daily TX cache via Official TAIFEX OpenAPI (zero Cloudflare) + optional futDataDown
-  let dailyUpdated = false;
+  // Ensure product has full 1.5-year daily index history (MTX/TMF track exact same index points as TX)
+  store.dailyCache[productKey] = {
+    days: { ...baseDailyDays, ...(store.dailyCache[productKey]?.days || {}) },
+    fetchedRanges: []
+  };
+
+  // Overlay latest official TAIFEX OpenAPI record for this specific product
   try {
-    const latestOpenApi = await fetchOpenApiDailyFut('TX');
-    const count = Object.keys(latestOpenApi).length;
-    if (count > 0) {
-      Object.assign(store.dailyCache.TX.days, latestOpenApi);
-      dailyUpdated = true;
-      console.log(`[static-build] Updated ${count} daily TX records via TAIFEX OpenAPI`);
+    const latestOpenApi = await fetchOpenApiDailyFut(productKey);
+    if (Object.keys(latestOpenApi).length > 0) {
+      Object.assign(store.dailyCache[productKey].days, latestOpenApi);
     }
-  } catch (err) {
-    console.warn('[static-build] TAIFEX OpenAPI failed:', err.message);
-  }
+  } catch {}
 
+  // Fetch Yahoo Taiwan live/after-hours quote + 5-level orderbook + 1m intraday candles
   try {
-    const nowTaipei = new Date(Date.now() + 8 * 3600 * 1000);
-    const startDt = new Date(nowTaipei.getTime() - 28 * 86400000);
-    const startStr = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
-    const recentChunk = await fetchHistoricalDailyChunk(startStr, nowInfo.ymd, 'TX');
-    const count = Object.keys(recentChunk).length;
-    if (count > 0) {
-      Object.assign(store.dailyCache.TX.days, recentChunk);
-      dailyUpdated = true;
-      console.log(`[static-build] Merged ${count} daily TX records via futDataDown`);
-    }
-  } catch (err) {
-    console.warn('[static-build] futDataDown skipped (expected if Cloudflare active):', err.message);
-  }
-
-  if (dailyUpdated) {
-    fs.writeFileSync(path.join(DATA_DIR, 'daily_cache_TX.json'), JSON.stringify(store.dailyCache.TX));
-  }
-
-  // 2. Fetch live/after-hours quotes + 1m intraday candles:
-  //    Try Yahoo Taiwan WTX& + ^TWII first (reliable, zero Cloudflare, includes latest night & day session!),
-  //    and supplement with TAIFEX MIS if available.
-  try {
-    const ySnap = await fetchYahooFuturesSnapshot('TX');
+    const ySnap = await fetchYahooFuturesSnapshot(productKey);
     if (ySnap.spot) store.spotQuote = ySnap.spot;
     if (ySnap.quote) {
       if (ySnap.session === 'regular') {
         store.liveDetail.regular = ySnap.quote;
-        store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote('TX', 'afterhours');
+        store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote(productKey, 'afterhours');
       } else {
         store.liveDetail.afterhours = ySnap.quote;
-        store.liveDetail.regular = store._buildLatestDailySyntheticQuote('TX', 'regular');
+        store.liveDetail.regular = store._buildLatestDailySyntheticQuote(productKey, 'regular');
       }
-      console.log(`[static-build] Yahoo WTX& OK (${ySnap.session}): last=${ySnap.quote.CLastPrice}, spot=${store.spotQuote?.CLastPrice}`);
+      console.log(`[static-build] ${productKey} Yahoo OK (${ySnap.session}): last=${ySnap.quote.CLastPrice}, spot=${store.spotQuote?.CLastPrice}`);
     }
-    const y1m = await fetchYahooIntraday1M('TX');
+    const y1m = await fetchYahooIntraday1M(productKey);
     if (y1m.regular.length > 0) store.live1M.regular = y1m.regular;
     if (y1m.afterhours.length > 0) store.live1M.afterhours = y1m.afterhours;
-    console.log(`[static-build] Yahoo 1M bars OK: reg=${y1m.regular.length}, ah=${y1m.afterhours.length}`);
   } catch (err) {
-    console.warn('[static-build] Yahoo WTX& failed, trying TAIFEX MIS:', err.message);
+    console.warn(`[static-build] ${productKey} Yahoo failed, trying MIS:`, err.message);
     try {
-      const snap = await fetchContractsSnapshot('TX');
+      const snap = await fetchContractsSnapshot(productKey);
       if (snap.spot) store.spotQuote = snap.spot;
-      store.contracts.TX = { reg: snap.regContracts, ah: snap.ahContracts };
+      store.contracts[productKey] = { reg: snap.regContracts, ah: snap.ahContracts };
       const { regSym, ahSym } = store.getActiveSymbols();
       const syms = [regSym, ahSym].filter(Boolean);
       if (syms.length > 0) {
@@ -134,17 +110,13 @@ async function main() {
         const rt = await fetchChartData1M(ahSym).catch(() => null);
         if (rt) store.live1M.afterhours = parseMis1MTicks(rt, 'afterhours');
       }
-    } catch (misErr) {
-      console.warn('[static-build] MIS fallback also skipped:', misErr.message);
-    }
+    } catch {}
   }
 
-  // Ensure regular quote exists from daily cache if still missing
   if (!store.liveDetail.regular) {
-    store.liveDetail.regular = store._buildLatestDailySyntheticQuote('TX', 'regular');
+    store.liveDetail.regular = store._buildLatestDailySyntheticQuote(productKey, 'regular');
   }
 
-  // 3. Assemble static snapshot payload
   const sessionInfo = detectLiveSession();
   const bootstrap = store.getBootstrapPayload();
   bootstrap.backfillStatus = {
@@ -163,45 +135,90 @@ async function main() {
   const sessions = ['all', 'regular', 'afterhours'];
   const candles = { '1d': {}, '1w': {}, '1h': {}, '5m': {} };
   for (const s of sessions) {
-    const dBars = buildDailyCandles(store.dailyCache.TX.days, s, store.liveDetail.regular, store.liveDetail.afterhours);
+    const dBars = buildDailyCandles(store.dailyCache[productKey].days, s, store.liveDetail.regular, store.liveDetail.afterhours);
     candles['1d'][s] = dBars;
     candles['1w'][s] = aggregateWeeklyCandles(dBars);
     candles['1h'][s] = aggregateIntraday(merged1m, '1h', s);
     candles['5m'][s] = aggregateIntraday(merged1m, '5m', s);
   }
 
-  const snapshot = {
+  return {
     mode: 'static',
+    product: productKey,
     generatedAt: nowInfo.full,
     generatedTs: Date.now(),
     sessionInfo,
     bootstrap,
     regime: {
-      all: store.getRegimeSummary('TX', 'all'),
-      regular: store.getRegimeSummary('TX', 'regular'),
-      afterhours: store.getRegimeSummary('TX', 'all')
+      all: store.getRegimeSummary(productKey, 'all'),
+      regular: store.getRegimeSummary(productKey, 'regular'),
+      afterhours: store.getRegimeSummary(productKey, 'all')
     },
-    candles
+    candles,
+    _updatedDailyDays: productKey === 'TX' ? store.dailyCache.TX.days : null
   };
+}
 
-  // 4. Emit dist-pages/ static site bundle
+async function main() {
+  const nowInfo = formatTaipeiNow();
+  console.log(`[static-build] Starting multi-product snapshot build at Taipei ${nowInfo.full}`);
+
+  const baseStore = new TaifexDataStore();
+  let txDailyUpdated = false;
+
+  // 1. Update canonical TX daily cache via Official TAIFEX OpenAPI + optional futDataDown
+  try {
+    const latestOpenApi = await fetchOpenApiDailyFut('TX');
+    if (Object.keys(latestOpenApi).length > 0) {
+      Object.assign(baseStore.dailyCache.TX.days, latestOpenApi);
+      txDailyUpdated = true;
+      console.log(`[static-build] Updated TX daily cache via TAIFEX OpenAPI`);
+    }
+  } catch (err) {
+    console.warn('[static-build] TAIFEX OpenAPI failed:', err.message);
+  }
+
+  try {
+    const nowTaipei = new Date(Date.now() + 8 * 3600 * 1000);
+    const startDt = new Date(nowTaipei.getTime() - 28 * 86400000);
+    const startStr = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+    const recentChunk = await fetchHistoricalDailyChunk(startStr, nowInfo.ymd, 'TX');
+    if (Object.keys(recentChunk).length > 0) {
+      Object.assign(baseStore.dailyCache.TX.days, recentChunk);
+      txDailyUpdated = true;
+    }
+  } catch {}
+
+  if (txDailyUpdated) {
+    fs.writeFileSync(path.join(DATA_DIR, 'daily_cache_TX.json'), JSON.stringify(baseStore.dailyCache.TX));
+  }
+
+  // 2. Build snapshots for TX, MTX, TMF in parallel
+  const [snapTX, snapMTX, snapTMF] = await Promise.all([
+    buildProductSnapshot('TX', baseStore.dailyCache.TX.days, nowInfo),
+    buildProductSnapshot('MTX', baseStore.dailyCache.TX.days, nowInfo),
+    buildProductSnapshot('TMF', baseStore.dailyCache.TX.days, nowInfo)
+  ]);
+
+  // Strip internal field before serializing
+  for (const s of [snapTX, snapMTX, snapTMF]) delete s._updatedDailyDays;
+
+  // 3. Emit dist-pages/ & public/data/
   if (fs.existsSync(DIST_DIR)) {
     fs.rmSync(DIST_DIR, { recursive: true, force: true });
   }
   copyDirRecursive(PUBLIC_DIR, DIST_DIR);
 
-  const distDataDir = path.join(DIST_DIR, 'data');
-  fs.mkdirSync(distDataDir, { recursive: true });
-  fs.writeFileSync(path.join(distDataDir, 'snapshot.json'), JSON.stringify(snapshot));
-
-  const pubDataDir = path.join(PUBLIC_DIR, 'data');
-  fs.mkdirSync(pubDataDir, { recursive: true });
-  fs.writeFileSync(path.join(pubDataDir, 'snapshot.json'), JSON.stringify(snapshot));
-
+  for (const outDir of [path.join(DIST_DIR, 'data'), path.join(PUBLIC_DIR, 'data')]) {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'snapshot.json'), JSON.stringify(snapTX));
+    fs.writeFileSync(path.join(outDir, 'snapshot_TX.json'), JSON.stringify(snapTX));
+    fs.writeFileSync(path.join(outDir, 'snapshot_MTX.json'), JSON.stringify(snapMTX));
+    fs.writeFileSync(path.join(outDir, 'snapshot_TMF.json'), JSON.stringify(snapTMF));
+  }
   fs.writeFileSync(path.join(DIST_DIR, '.nojekyll'), '');
 
-  const snapBytes = fs.statSync(path.join(distDataDir, 'snapshot.json')).size;
-  console.log(`[static-build] Built dist-pages/ OK! snapshot.json=${(snapBytes / 1024).toFixed(1)} KB, latest1d=${candles['1d'].all.slice(-1)[0]?.time} (${candles['1d'].all.slice(-1)[0]?.close}), 5m=${candles['5m'].all.length} bars`);
+  console.log(`[static-build] Built TX/MTX/TMF snapshots OK! TX latest=${snapTX.candles['1d'].all.slice(-1)[0]?.close}, MTX=${snapMTX.candles['1d'].all.slice(-1)[0]?.close}, TMF=${snapTMF.candles['1d'].all.slice(-1)[0]?.close}`);
 }
 
 main().catch(err => {

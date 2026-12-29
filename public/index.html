@@ -42,6 +42,8 @@
           <span id="syncStatusText">載入資料...</span>
         </div>
 
+        <button class="icon-btn" id="refreshBtn" title="重新載入最新資料">🔄 刷新</button>
+        <a class="icon-btn static-only-link" id="cloudTriggerLink" href="https://github.com/CHT-cyber/taifex-observatory/actions/workflows/deploy-pages.yml" target="_blank" rel="noopener" title="前往 GitHub Actions 手動立即抓取最新行情">⚡ 雲端重抓</a>
         <button class="icon-btn" id="colorSchemeBtn" title="切換漲跌配色（台灣紅漲綠跌 / 國際綠漲紅跌）">紅漲綠跌</button>
         <button class="icon-btn" id="soundToggleBtn" title="點數跳動提示音">靜音</button>
       </div>
@@ -189,7 +191,7 @@
       <!-- Left: K-Line Chart + Deduction Dashboard -->
       <section class="chart-column">
         <!-- Chart Controls Toolbar -->
-        <div class="chart-toolbar">
+        <div class="chart-toolbar" id="chartToolbarAnchor">
           <div class="toolbar-left">
             <div class="segmented" id="tfSelector">
               <button class="seg-btn" data-tf="5m">5分K</button>
@@ -257,7 +259,7 @@
         </div>
 
         <!-- Deduction Value & MA Observatory Panel -->
-        <div class="deduction-panel">
+        <div class="deduction-panel" id="deductionPanel">
           <div class="panel-header">
             <div class="panel-title">
               <h2>均線與扣抵值即時監控</h2>
@@ -344,6 +346,15 @@
       </aside>
     </main>
   </div>
+
+  <!-- Mobile Thumb Quick-Nav Bar (visible on mobile screens <= 780px) -->
+  <nav class="mobile-bottom-bar" id="mobileBottomBar" aria-label="手機快速操作列">
+    <button class="mnav-btn" data-scroll-to="regimePanel">📊 位階</button>
+    <button class="mnav-btn" data-scroll-to="chartToolbarAnchor">📈 K線</button>
+    <button class="mnav-btn" data-scroll-to="momentumPane">⚡ 動能</button>
+    <button class="mnav-btn" data-scroll-to="deductionPanel">📐 扣抵</button>
+    <button class="mnav-btn mnav-refresh" id="mobileRefreshBtn">🔄 刷新</button>
+  </nav>
 
   <script src="./app.js"></script>
 </body>

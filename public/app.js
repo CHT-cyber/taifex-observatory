@@ -257,6 +257,17 @@
       },
       localization: {
         timeFormatter: (time) => formatChartTime(time)
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false
+      },
+      handleScale: {
+        pinch: true,
+        mouseWheel: true,
+        axisPressedMouseMove: true
       }
     });
 
@@ -355,6 +366,12 @@
           borderColor: '#253047',
           rightOffset: 16,
           barSpacing: 9
+        },
+        handleScroll: {
+          mouseWheel: true,
+          pressedMouseMove: true,
+          horzTouchDrag: true,
+          vertTouchDrag: false
         }
       });
 
@@ -1412,16 +1429,26 @@
     loadRegime();
   }
 
-  async function loadStaticSnapshot(isRefresh = false) {
+  let staticRefreshTimer = null;
+
+  async function loadStaticSnapshot(isRefresh = false, productKey = state.product) {
     try {
       state.staticMode = true;
       document.body.classList.add('static-mode');
-      const res = await fetch(`./data/snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
+      const prod = productKey || 'TX';
+      const fileUrl = prod === 'TX'
+        ? `./data/snapshot.json?t=${Date.now()}`
+        : `./data/snapshot_${prod}.json?t=${Date.now()}`;
+      let res = await fetch(fileUrl, { cache: 'no-store' });
+      if (!res.ok && prod !== 'TX') {
+        res = await fetch(`./data/snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const snap = await res.json();
       state.staticSnapshot = snap;
 
       const boot = snap.bootstrap || {};
+      boot.product = snap.product || prod;
       boot.sessionInfo = {
         active: snap.sessionInfo?.active || 'regular',
         label: `☁️ 雲端更新 ${String(snap.generatedAt || '').slice(5, 16)}`,
@@ -1435,9 +1462,9 @@
         syncPill.classList.add('ready');
         syncTxt.textContent = `快照 ${String(snap.generatedAt || '').slice(5, 16)}`;
       }
-      if (!isRefresh) {
+      if (!staticRefreshTimer) {
         // Refresh static snapshot every 5 minutes in case GitHub Actions pushed newer data
-        setInterval(() => loadStaticSnapshot(true), 5 * 60 * 1000);
+        staticRefreshTimer = setInterval(() => loadStaticSnapshot(true, state.product), 5 * 60 * 1000);
       }
     } catch (err) {
       console.warn('loadStaticSnapshot failed:', err);
@@ -1531,12 +1558,17 @@
 
   // ==================== Event Wiring ====================
   function bindEvents() {
-    // Product switcher
+    // Product switcher (works in BOTH Live Mode and GitHub Pages Static Mode!)
     document.querySelectorAll('#productSelector .seg-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
         const product = btn.dataset.product;
         if (product === state.product) return;
-        await fetch('/api/selection', {
+        if (state.staticMode) {
+          state.product = product;
+          await loadStaticSnapshot(true, product);
+          return;
+        }
+        await fetch('./api/selection', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ product, contractIdx: 0 })
@@ -1544,10 +1576,42 @@
       });
     });
 
+    // Manual refresh buttons (topbar + mobile quick-bar)
+    const doManualRefresh = async (btnEl) => {
+      const orig = btnEl ? btnEl.textContent : '';
+      if (btnEl) btnEl.textContent = '⏳ 更新中';
+      try {
+        if (state.staticMode) {
+          await loadStaticSnapshot(true, state.product);
+        } else {
+          await Promise.all([loadCandles(false), loadRegime()]);
+        }
+      } finally {
+        if (btnEl) setTimeout(() => { btnEl.textContent = orig; }, 450);
+      }
+    };
+    const topRefreshBtn = document.getElementById('refreshBtn');
+    if (topRefreshBtn) topRefreshBtn.addEventListener('click', () => doManualRefresh(topRefreshBtn));
+    const mobRefreshBtn = document.getElementById('mobileRefreshBtn');
+    if (mobRefreshBtn) mobRefreshBtn.addEventListener('click', () => doManualRefresh(mobRefreshBtn));
+
+    // Mobile bottom quick-jump navigation
+    document.querySelectorAll('.mnav-btn[data-scroll-to]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.scrollTo;
+        if (targetId === 'momentumPane' && !state.showMomPane) {
+          const momBtnEl = document.getElementById('toggleMomPane');
+          if (momBtnEl) momBtnEl.click();
+        }
+        const target = document.getElementById(targetId);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+
     // Contract switcher
     document.getElementById('contractSelect').addEventListener('change', async (e) => {
       const contractIdx = Number(e.target.value) || 0;
-      await fetch('/api/selection', {
+      await fetch('./api/selection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ product: state.product, contractIdx })

@@ -1512,16 +1512,30 @@ tr.pinned .pin-icon, tr:hover .pin-icon {
 }
 
 /* Static / GitHub Pages Mode */
-body.static-mode .workspace {
-  grid-template-columns: 1fr;
+.static-only-link {
+  display: none;
+  text-decoration: none;
 }
 
-body.static-mode .side-column,
+body.static-mode .static-only-link {
+  display: inline-flex;
+  align-items: center;
+}
+
+body.static-mode .tape-card,
 body.static-mode #soundToggleBtn,
-body.static-mode #productSelector,
 body.static-mode #contractSelect,
 body.static-mode #tickJumpBadge {
   display: none !important;
+}
+
+body.static-mode .side-column {
+  grid-template-columns: 1fr;
+}
+
+/* Mobile Bottom Quick-Nav Bar (hidden on desktop) */
+.mobile-bottom-bar {
+  display: none;
 }
 
 /* Responsive & Mobile Portrait */
@@ -1545,14 +1559,19 @@ body.static-mode #tickJumpBadge {
 
 @media (max-width: 780px) {
   .app-shell {
-    padding: 6px;
-    gap: 6px;
+    padding: 6px 6px 74px;
+    gap: 7px;
   }
   .topbar {
     padding: 8px 10px;
+    gap: 8px;
   }
   .brand-mark h1 {
     font-size: 14px;
+  }
+  .controls-group {
+    width: 100%;
+    gap: 6px;
   }
   .hero-strip, .side-column {
     grid-template-columns: 1fr;
@@ -1572,13 +1591,54 @@ body.static-mode #tickJumpBadge {
     gap: 4px;
   }
   .chart-stage {
-    min-height: 340px;
-    height: 46vh;
+    min-height: 330px;
+    height: 44vh;
   }
-  .seg-btn {
-    padding: 5px 8px;
+  .seg-btn, .tool-btn, .icon-btn, .ma-chip {
+    min-height: 30px;
+    padding: 5px 9px;
+  }
+  .ma-popover {
+    left: 6px;
+    right: 6px;
+    width: auto;
+    top: 86px;
   }
   .kv-row {
     font-size: 11px;
+  }
+  .mobile-bottom-bar {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    background: rgba(11, 14, 20, 0.94);
+    backdrop-filter: blur(10px);
+    border-top: 1px solid var(--border-strong);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .mnav-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text-0);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 8px 2px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mnav-btn:active {
+    background: var(--bg-3);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .mnav-refresh {
+    border-color: rgba(56, 189, 248, 0.45);
+    color: var(--accent);
   }
 }
