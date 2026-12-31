@@ -139,8 +139,9 @@ export function merge1MBars(historicalBars, liveRegBars, liveAhBars, liveQuoteRe
   }
 
   // Apply latest live tick price to current forming 1-min bar so the chart ticks in real time
+  // (skip synthetic daily OpenAPI quotes which represent full-session totals, not live 1m ticks)
   const applyLiveTick = (q, session) => {
-    if (!q || !q.CLastPrice || !q.CDate || !q.CTime) return;
+    if (!q || q._source === 'openapi' || !q.CLastPrice || !q.CDate || !q.CTime) return;
     const price = Number(q.CLastPrice);
     if (!Number.isFinite(price) || price <= 0) return;
 
@@ -291,14 +292,34 @@ export function buildDailyCandles(dailyMap, sessionFilter = 'all', liveRegQuote 
     merged.set(regDate, entry);
   }
 
-  // Merge live After-Hours session quote (TAIFEX trade date: belongs to next weekday after same-day regular session)
+  // Merge live After-Hours session quote onto its true TAIFEX trade date:
+  // - TAIFEX trade date D = [previous evening 15:00 ~ D 05:00 after-hours] + [D 08:45 ~ 13:45 regular].
+  // - Synthetic '_source === openapi' quotes already carry their official TAIFEX trade date D (never shift).
+  // - Live evening quotes (hh >= 14, i.e. 15:00-23:59) belong to the NEXT weekday's trade date.
+  // - Live post-midnight quotes (00:00-05:00):
+  //   * Yahoo ('yahoo') already uses the real Taipei calendar date (equals upcoming trade date D).
+  //   * TAIFEX MIS may keep yesterday's CDate after midnight while reg is also yesterday's CDate;
+  //     only shift to nextWeekdayYmd when MIS CDate === reg CDate AND we are NOT in today's regular session.
   const ahBar = quoteToBar(liveAhQuote);
   if (ahBar && liveAhQuote?.CDate?.length === 8) {
-    const hh = Number((liveAhQuote.CTime || '150000').slice(0, 2));
-    const sameDateAsReg = liveRegQuote?.CDate && liveAhQuote.CDate === liveRegQuote.CDate;
-    const ahTradeDate = (hh >= 14 || sameDateAsReg)
-      ? nextWeekdayYmd(liveAhQuote.CDate)
-      : formatYmdDash(liveAhQuote.CDate);
+    let ahTradeDate;
+    if (liveAhQuote._source === 'openapi') {
+      ahTradeDate = formatYmdDash(liveAhQuote.CDate);
+    } else {
+      const hh = Number((liveAhQuote.CTime || '150000').slice(0, 2));
+      const nowTp = new Date(Date.now() + 8 * 3600 * 1000);
+      const todayYmd = `${nowTp.getUTCFullYear()}${String(nowTp.getUTCMonth() + 1).padStart(2, '0')}${String(nowTp.getUTCDate()).padStart(2, '0')}`;
+      const nowHh = nowTp.getUTCHours();
+      const isMisPostMidnightSameDate = (
+        liveAhQuote._source !== 'yahoo'
+        && liveRegQuote?.CDate
+        && liveAhQuote.CDate === liveRegQuote.CDate
+        && (liveAhQuote.CDate < todayYmd || nowHh < 8)
+      );
+      ahTradeDate = (hh >= 14 || isMisPostMidnightSameDate)
+        ? nextWeekdayYmd(liveAhQuote.CDate)
+        : formatYmdDash(liveAhQuote.CDate);
+    }
     const entry = merged.get(ahTradeDate) || { regular: null, afterhours: null };
     entry.afterhours = ahBar;
     merged.set(ahTradeDate, entry);
