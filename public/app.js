@@ -1462,6 +1462,11 @@
         syncPill.classList.add('ready');
         syncTxt.textContent = `快照 ${String(snap.generatedAt || '').slice(5, 16)}`;
       }
+      const mobRef = document.getElementById('mobileRefreshBtn');
+      if (mobRef && !cloudRefreshBusy) {
+        mobRef.textContent = '⚡ 重抓';
+        mobRef.title = '一鍵觸發雲端抓取最新行情並自動刷新';
+      }
       if (!staticRefreshTimer) {
         // Refresh static snapshot every 5 minutes in case GitHub Actions pushed newer data
         staticRefreshTimer = setInterval(() => loadStaticSnapshot(true, state.product), 5 * 60 * 1000);
@@ -1556,6 +1561,195 @@
     };
   }
 
+  // ==================== One-Tap Cloud Refresh (GitHub Actions API) ====================
+  const CLOUD_REPO = 'CHT-cyber/taifex-observatory';
+  const CLOUD_WORKFLOW = 'deploy-pages.yml';
+  const CLOUD_TOKEN_KEY = 'taifex_gh_pat';
+  let cloudRefreshBusy = false;
+  let cloudToastTimer = null;
+
+  function showCloudToast(msg, kind = '', autoHideMs = 0) {
+    const el = document.getElementById('cloudToast');
+    if (!el) return;
+    if (cloudToastTimer) {
+      clearTimeout(cloudToastTimer);
+      cloudToastTimer = null;
+    }
+    el.textContent = msg;
+    el.classList.remove('hidden', 'ok', 'err');
+    if (kind) el.classList.add(kind);
+    if (autoHideMs > 0) {
+      cloudToastTimer = setTimeout(() => el.classList.add('hidden'), autoHideMs);
+    }
+  }
+
+  function setCloudButtonsState(busy, label = null) {
+    cloudRefreshBusy = busy;
+    const topBtn = document.getElementById('cloudTriggerBtn');
+    const mobBtn = document.getElementById('mobileRefreshBtn');
+    if (topBtn) {
+      topBtn.classList.toggle('busy', busy);
+      topBtn.disabled = busy;
+      topBtn.textContent = label || '⚡ 雲端重抓';
+    }
+    if (mobBtn && state.staticMode) {
+      mobBtn.classList.toggle('busy', busy);
+      mobBtn.disabled = busy;
+      mobBtn.textContent = busy ? (label || '⏳ 重抓') : '⚡ 重抓';
+    }
+  }
+
+  function openCloudTokenModal(errMsg = '') {
+    const modal = document.getElementById('cloudTokenModal');
+    const input = document.getElementById('cloudTokenInput');
+    const errEl = document.getElementById('cloudTokenError');
+    const clearBtn = document.getElementById('clearCloudTokenBtn');
+    if (!modal) return;
+    const existing = localStorage.getItem(CLOUD_TOKEN_KEY) || '';
+    if (input) input.value = existing;
+    if (clearBtn) clearBtn.classList.toggle('hidden', !existing);
+    if (errEl) {
+      errEl.textContent = errMsg;
+      errEl.classList.toggle('hidden', !errMsg);
+    }
+    modal.classList.remove('hidden');
+    if (input) setTimeout(() => input.focus(), 60);
+  }
+
+  function closeCloudTokenModal() {
+    const modal = document.getElementById('cloudTokenModal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  async function triggerCloudRefresh() {
+    if (cloudRefreshBusy) return;
+    const token = (localStorage.getItem(CLOUD_TOKEN_KEY) || '').trim();
+    if (!token) {
+      openCloudTokenModal();
+      return;
+    }
+
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28'
+    };
+    const runsUrl = `https://api.github.com/repos/${CLOUD_REPO}/actions/workflows/${CLOUD_WORKFLOW}/runs?per_page=3`;
+    const dispatchUrl = `https://api.github.com/repos/${CLOUD_REPO}/actions/workflows/${CLOUD_WORKFLOW}/dispatches`;
+    const prevGeneratedAt = state.staticSnapshot?.generatedAt || '';
+
+    setCloudButtonsState(true, '⏳ 送出中');
+    showCloudToast('⏳ 正在喚醒雲端抓取最新行情...');
+
+    try {
+      // 1. Record latest existing run ID before dispatch
+      let prevRunId = null;
+      try {
+        const preRes = await fetch(`${runsUrl}&_=${Date.now()}`, { headers, cache: 'no-store' });
+        if (preRes.ok) {
+          const preData = await preRes.json();
+          prevRunId = preData.workflow_runs?.[0]?.id || null;
+        }
+      } catch {}
+
+      // 2. Dispatch workflow_dispatch
+      const trigTime = Date.now();
+      const res = await fetch(dispatchUrl, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ref: 'main' })
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        setCloudButtonsState(false);
+        showCloudToast('❌ 金鑰無效或缺少 Actions 權限', 'err', 3500);
+        openCloudTokenModal('金鑰無效、已過期，或未勾選 Actions: Read and write 權限，請重新設定。');
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`GitHub API HTTP ${res.status}`);
+      }
+
+      // 3. Poll workflow run until completed (up to 150s)
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      let trackedRun = null;
+      let doneSuccess = false;
+      const deadline = Date.now() + 150 * 1000;
+
+      while (Date.now() < deadline) {
+        await sleep(3500);
+        const sec = Math.max(1, Math.round((Date.now() - trigTime) / 1000));
+        try {
+          const pollRes = await fetch(`${runsUrl}&_=${Date.now()}`, { headers, cache: 'no-store' });
+          if (pollRes.ok) {
+            const pollData = await pollRes.json();
+            const runs = pollData.workflow_runs || [];
+            trackedRun = runs.find(r =>
+              (prevRunId && r.id !== prevRunId && new Date(r.created_at).getTime() >= trigTime - 15000)
+              || (!prevRunId && new Date(r.created_at).getTime() >= trigTime - 15000)
+            ) || trackedRun;
+          }
+        } catch {}
+
+        if (!trackedRun) {
+          setCloudButtonsState(true, `⏳ ${sec}s`);
+          showCloudToast(`⏳ 雲端排隊啟動中 (${sec}秒)...`);
+          continue;
+        }
+
+        if (trackedRun.status === 'queued' || trackedRun.status === 'waiting') {
+          setCloudButtonsState(true, `☁️ 排隊 ${sec}s`);
+          showCloudToast(`☁️ 雲端排隊中 (${sec}秒)...`);
+        } else if (trackedRun.status === 'in_progress') {
+          setCloudButtonsState(true, `☁️ 抓取 ${sec}s`);
+          showCloudToast(`☁️ 雲端抓取報價與部署中 (${sec}秒)...`);
+        } else if (trackedRun.status === 'completed') {
+          if (trackedRun.conclusion === 'success') {
+            doneSuccess = true;
+          } else {
+            throw new Error(`雲端任務結束狀態: ${trackedRun.conclusion}`);
+          }
+          break;
+        }
+      }
+
+      if (!doneSuccess) {
+        throw new Error('等待雲端更新逾時，請稍後按「🔄 刷新」確認');
+      }
+
+      // 4. Wait briefly for GitHub Pages CDN to serve updated snapshot.json
+      setCloudButtonsState(true, '🔄 載入中');
+      showCloudToast('🚀 雲端已更新，正在同步最新行情...');
+      let refreshed = false;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await sleep(attempt === 0 ? 1500 : 2500);
+        try {
+          const checkRes = await fetch(`./data/snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (checkRes.ok) {
+            const checkSnap = await checkRes.json();
+            if (!prevGeneratedAt || checkSnap.generatedAt !== prevGeneratedAt) {
+              refreshed = true;
+              break;
+            }
+          }
+        } catch {}
+      }
+
+      await loadStaticSnapshot(true, state.product);
+      const ts = String(state.staticSnapshot?.generatedAt || '').slice(11, 16);
+      setCloudButtonsState(false);
+      showCloudToast(
+        refreshed ? `✅ 已抓到最新雲端行情 (${ts || '剛更新'})` : `✅ 更新完成 (${ts || '請確認時間'})`,
+        'ok',
+        4500
+      );
+    } catch (err) {
+      console.warn('triggerCloudRefresh failed:', err);
+      setCloudButtonsState(false);
+      showCloudToast(`❌ ${err.message || '雲端重抓失敗'}`, 'err', 5000);
+    }
+  }
+
   // ==================== Event Wiring ====================
   function bindEvents() {
     // Product switcher (works in BOTH Live Mode and GitHub Pages Static Mode!)
@@ -1592,8 +1786,57 @@
     };
     const topRefreshBtn = document.getElementById('refreshBtn');
     if (topRefreshBtn) topRefreshBtn.addEventListener('click', () => doManualRefresh(topRefreshBtn));
+
+    const cloudTriggerBtn = document.getElementById('cloudTriggerBtn');
+    if (cloudTriggerBtn) cloudTriggerBtn.addEventListener('click', () => triggerCloudRefresh());
+
+    const cloudTokenBtn = document.getElementById('cloudTokenBtn');
+    if (cloudTokenBtn) cloudTokenBtn.addEventListener('click', () => openCloudTokenModal());
+
+    const closeCloudBtn = document.getElementById('closeCloudTokenBtn');
+    if (closeCloudBtn) closeCloudBtn.addEventListener('click', () => closeCloudTokenModal());
+
+    const cloudModal = document.getElementById('cloudTokenModal');
+    if (cloudModal) {
+      cloudModal.addEventListener('click', (e) => {
+        if (e.target === cloudModal) closeCloudTokenModal();
+      });
+    }
+
+    const saveCloudBtn = document.getElementById('saveCloudTokenBtn');
+    if (saveCloudBtn) {
+      saveCloudBtn.addEventListener('click', () => {
+        const input = document.getElementById('cloudTokenInput');
+        const val = (input?.value || '').trim();
+        if (!val || val.length < 15) {
+          openCloudTokenModal('請貼上完整的 GitHub Personal Access Token（通常是 github_pat_ 開頭）。');
+          return;
+        }
+        localStorage.setItem(CLOUD_TOKEN_KEY, val);
+        closeCloudTokenModal();
+        triggerCloudRefresh();
+      });
+    }
+
+    const clearCloudBtn = document.getElementById('clearCloudTokenBtn');
+    if (clearCloudBtn) {
+      clearCloudBtn.addEventListener('click', () => {
+        localStorage.removeItem(CLOUD_TOKEN_KEY);
+        closeCloudTokenModal();
+        showCloudToast('已清除本機金鑰', '', 2500);
+      });
+    }
+
     const mobRefreshBtn = document.getElementById('mobileRefreshBtn');
-    if (mobRefreshBtn) mobRefreshBtn.addEventListener('click', () => doManualRefresh(mobRefreshBtn));
+    if (mobRefreshBtn) {
+      mobRefreshBtn.addEventListener('click', () => {
+        if (state.staticMode) {
+          triggerCloudRefresh();
+        } else {
+          doManualRefresh(mobRefreshBtn);
+        }
+      });
+    }
 
     // Mobile bottom quick-jump navigation
     document.querySelectorAll('.mnav-btn[data-scroll-to]').forEach(btn => {

@@ -43,7 +43,8 @@
         </div>
 
         <button class="icon-btn" id="refreshBtn" title="重新載入最新資料">🔄 刷新</button>
-        <a class="icon-btn static-only-link" id="cloudTriggerLink" href="https://github.com/CHT-cyber/taifex-observatory/actions/workflows/deploy-pages.yml" target="_blank" rel="noopener" title="前往 GitHub Actions 手動立即抓取最新行情">⚡ 雲端重抓</a>
+        <button class="icon-btn static-only-link cloud-trigger-btn" id="cloudTriggerBtn" title="點一次直接觸發雲端抓取最新行情並自動刷新">⚡ 雲端重抓</button>
+        <button class="icon-btn static-only-link cloud-key-btn" id="cloudTokenBtn" title="設定或更換一鍵雲端重抓金鑰">🔑</button>
         <button class="icon-btn" id="colorSchemeBtn" title="切換漲跌配色（台灣紅漲綠跌 / 國際綠漲紅跌）">紅漲綠跌</button>
         <button class="icon-btn" id="soundToggleBtn" title="點數跳動提示音">靜音</button>
       </div>
@@ -345,6 +346,44 @@
         </div>
       </aside>
     </main>
+  </div>
+
+  <!-- Cloud Refresh Status Toast -->
+  <div class="cloud-toast hidden" id="cloudToast" role="status" aria-live="polite"></div>
+
+  <!-- One-Time GitHub Token Setup Modal for One-Tap Cloud Refresh -->
+  <div class="modal-backdrop hidden" id="cloudTokenModal" role="dialog" aria-modal="true" aria-labelledby="cloudModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="cloudModalTitle">⚡ 一鍵雲端重抓設定（只需設定一次）</h3>
+        <button class="modal-close" id="closeCloudTokenBtn" aria-label="關閉">✕</button>
+      </div>
+      <p class="modal-desc">
+        設定完成後，以後在手機點一次 <strong>⚡ 雲端重抓</strong> 就會自動抓取最新日/夜盤並刷新畫面，完全不用再跳網頁按 Run workflow。
+      </p>
+      <ol class="modal-steps">
+        <li>
+          點此開啟 GitHub 建立最小權限金鑰：
+          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">開啟 GitHub Token 頁面 ↗</a>
+        </li>
+        <li>
+          <strong>Repository access</strong> 選 <code>Only select repositories</code> → 勾 <code>taifex-observatory</code>
+        </li>
+        <li>
+          展開 <strong>Repository permissions</strong> → 只把 <code>Actions</code> 改成 <code>Read and write</code> → 拉到底按 <strong>Generate token</strong> 複製貼在下方
+        </li>
+      </ol>
+      <div class="modal-error hidden" id="cloudTokenError"></div>
+      <input type="password" class="modal-input mono" id="cloudTokenInput" placeholder="貼上 github_pat_... 金鑰" autocomplete="off" spellcheck="false" />
+      <p class="modal-security">🔒 金鑰只儲存在你這支手機的瀏覽器本機，不會上傳到任何地方。</p>
+      <div class="modal-actions">
+        <button class="modal-btn primary" id="saveCloudTokenBtn">儲存並立即重抓</button>
+        <button class="modal-btn danger hidden" id="clearCloudTokenBtn">清除金鑰</button>
+      </div>
+      <div class="modal-footer-link">
+        <a href="https://github.com/CHT-cyber/taifex-observatory/actions/workflows/deploy-pages.yml" target="_blank" rel="noopener">暫不設定，改開 GitHub 手動點 Run workflow ↗</a>
+      </div>
+    </div>
   </div>
 
   <!-- Mobile Thumb Quick-Nav Bar (visible on mobile screens <= 780px) -->
