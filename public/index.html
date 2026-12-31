@@ -184,6 +184,34 @@
             <div class="empty-cell">檢核條件中...</div>
           </div>
         </div>
+
+        <!-- Card 4: 5-Level Order Book -->
+        <div class="regime-card orderbook-card" id="orderbookCard">
+          <div class="subcard-title">
+            <span>最佳五檔報價</span>
+            <span class="spread-badge mono" id="spreadBadge">價差 --</span>
+          </div>
+
+          <div class="book-header mono">
+            <span>買進量</span>
+            <span>買進價</span>
+            <span>賣出價</span>
+            <span>賣出量</span>
+          </div>
+
+          <div class="book-rows mono" id="orderBookRows"></div>
+
+          <div class="imbalance-wrap">
+            <div class="imbalance-labels mono">
+              <span class="up-text">委買 <b id="bidUnitTotal">--</b> 口 (<span id="bidCountTotal">--</span>筆)</span>
+              <span class="down-text">委賣 <b id="askUnitTotal">--</b> 口 (<span id="askCountTotal">--</span>筆)</span>
+            </div>
+            <div class="imbalance-bar">
+              <div class="imbalance-bid" id="imbalanceBidBar" style="width: 50%"></div>
+              <div class="imbalance-ask" id="imbalanceAskBar" style="width: 50%"></div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -299,36 +327,8 @@
         </div>
       </section>
 
-      <!-- Right Sidebar: Order Book + Tick Momentum + Live Tick Tape -->
+      <!-- Live Tick Tape (local live mode only; hidden in static cloud mode so workspace stays clean) -->
       <aside class="side-column">
-        <!-- 5-Level Order Book -->
-        <div class="side-card orderbook-card">
-          <div class="side-card-head">
-            <h3>最佳五檔報價</h3>
-            <span class="spread-badge mono" id="spreadBadge">價差 --</span>
-          </div>
-
-          <div class="book-header mono">
-            <span>買進量</span>
-            <span>買進價</span>
-            <span>賣出價</span>
-            <span>賣出量</span>
-          </div>
-
-          <div class="book-rows mono" id="orderBookRows"></div>
-
-          <div class="imbalance-wrap">
-            <div class="imbalance-labels mono">
-              <span class="up-text">委買 <b id="bidUnitTotal">--</b> 口 (<span id="bidCountTotal">--</span>筆)</span>
-              <span class="down-text">委賣 <b id="askUnitTotal">--</b> 口 (<span id="askCountTotal">--</span>筆)</span>
-            </div>
-            <div class="imbalance-bar">
-              <div class="imbalance-bid" id="imbalanceBidBar" style="width: 50%"></div>
-              <div class="imbalance-ask" id="imbalanceAskBar" style="width: 50%"></div>
-            </div>
-          </div>
-        </div>
-
         <!-- Live Tick Tape + Sparkline -->
         <div class="side-card tape-card">
           <div class="side-card-head">
