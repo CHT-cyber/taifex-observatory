@@ -589,6 +589,42 @@ html, body {
   color: #d8b4fe;
 }
 
+.zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.zoom-btn {
+  min-width: 28px;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 2px 7px;
+  line-height: 1.2;
+}
+
+.expand-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Desktop Expanded Wide & Tall K-Line Mode */
+.workspace.chart-expanded {
+  grid-template-columns: 1fr;
+}
+
+.workspace.chart-expanded .side-column {
+  display: none;
+}
+
+.workspace.chart-expanded .chart-stage {
+  height: 70vh;
+  min-height: 520px;
+}
+
 /* Auxiliary Price-Volume Momentum Sub-Chart */
 .momentum-pane {
   display: flex;

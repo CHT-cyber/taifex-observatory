@@ -215,7 +215,13 @@
             <button class="tool-btn active" id="toggleDeductMarkers" title="在 K 線上標註各均線扣抵位置">扣抵標記</button>
             <button class="tool-btn" id="toggleDeductLines" title="在圖表顯示所有啟用均線的扣抵價位水平線">扣抵線</button>
             <button class="tool-btn" id="maSettingsBtn" title="自訂均線週期">⚙ 均線設定</button>
-            <button class="tool-btn" id="resetZoomBtn" title="重置圖表縮放">重置</button>
+            <div class="zoom-controls" aria-label="K線縮放控制">
+              <button class="tool-btn zoom-btn" id="zoomOutBtn" title="縮小 K 棒、看更長區間（熱鍵 - / 滾輪向下）">－</button>
+              <button class="tool-btn zoom-btn" id="zoomInBtn" title="放大 K 棒、看細節（熱鍵 + / 滾輪向上）">＋</button>
+              <button class="tool-btn" id="fitAllBtn" title="縮放檢視全部歷史 K 線（熱鍵 0）">全景</button>
+              <button class="tool-btn" id="resetZoomBtn" title="恢復預設區間與自動價格軸">重置</button>
+              <button class="tool-btn expand-btn" id="expandChartBtn" title="展開／還原放大 K 線圖高度與全寬（熱鍵 F）">⛶ 大圖</button>
+            </div>
           </div>
         </div>
 

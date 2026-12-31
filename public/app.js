@@ -241,6 +241,7 @@
         secondsVisible: false,
         rightOffset: 16,
         barSpacing: 9,
+        minBarSpacing: 1.5,
         tickMarkFormatter: (time, tickMarkType) => {
           if (typeof time === 'number') {
             const dt = new Date(time * 1000);
@@ -267,7 +268,14 @@
       handleScale: {
         pinch: true,
         mouseWheel: true,
-        axisPressedMouseMove: true
+        axisPressedMouseMove: {
+          time: true,
+          price: true
+        },
+        axisDoubleClickReset: {
+          time: true,
+          price: true
+        }
       }
     });
 
@@ -365,13 +373,20 @@
           visible: false,
           borderColor: '#253047',
           rightOffset: 16,
-          barSpacing: 9
+          barSpacing: 9,
+          minBarSpacing: 1.5
         },
         handleScroll: {
           mouseWheel: true,
           pressedMouseMove: true,
           horzTouchDrag: true,
           vertTouchDrag: false
+        },
+        handleScale: {
+          pinch: true,
+          mouseWheel: true,
+          axisPressedMouseMove: { time: true, price: true },
+          axisDoubleClickReset: { time: true, price: true }
         }
       });
 
@@ -1140,7 +1155,11 @@
       txt.textContent = parts[0] || '同步歷史資料中...';
     } else {
       pill.classList.add('ready');
-      txt.textContent = '期交所歷史與即時就緒';
+      txt.textContent = state.liveSource === 'taifex-mis'
+        ? '期交所 MIS 即時就緒'
+        : state.liveSource === 'yahoo-fallback'
+          ? '期交所歷史 · 奇摩即時備援'
+          : '期交所 OpenAPI 就緒';
     }
   }
 
@@ -1397,7 +1416,7 @@
     }
   }
 
-  function applyBootstrap(data) {
+  function applyBootstrap(data, preserveZoom = false) {
     state.product = data.product || 'TX';
     state.contractIdx = data.contractIdx || 0;
     state.contracts = data.contracts || [];
@@ -1406,6 +1425,7 @@
     state.regular = data.regular;
     state.afterhours = data.afterhours;
     state.tickTape = data.tickTape || [];
+    state.liveSource = data.liveSource || state.liveSource || 'taifex-mis';
 
     // Update product buttons
     document.querySelectorAll('#productSelector .seg-btn').forEach(btn => {
@@ -1425,7 +1445,7 @@
     document.querySelectorAll('#tfSelector .seg-btn').forEach(b =>
       b.classList.toggle('active', b.dataset.tf === state.tf)
     );
-    loadCandles(true);
+    loadCandles(!preserveZoom);
     loadRegime();
   }
 
@@ -1449,18 +1469,23 @@
 
       const boot = snap.bootstrap || {};
       boot.product = snap.product || prod;
+      const srcTag = boot.liveSource === 'taifex-mis'
+        ? '期交所MIS'
+        : boot.liveSource === 'yahoo-fallback'
+          ? '期交所日線·奇摩備援'
+          : '期交所OpenAPI';
       boot.sessionInfo = {
         active: snap.sessionInfo?.active || 'regular',
-        label: `☁️ 雲端更新 ${String(snap.generatedAt || '').slice(5, 16)}`,
+        label: `☁️ ${srcTag} ${String(snap.generatedAt || '').slice(5, 16)}`,
         isLive: false
       };
-      applyBootstrap(boot);
+      applyBootstrap(boot, isRefresh && productKey === state.product);
 
       const syncPill = document.getElementById('syncStatusPill');
       const syncTxt = document.getElementById('syncStatusText');
       if (syncPill && syncTxt) {
         syncPill.classList.add('ready');
-        syncTxt.textContent = `快照 ${String(snap.generatedAt || '').slice(5, 16)}`;
+        syncTxt.textContent = `${srcTag} ${String(snap.generatedAt || '').slice(11, 16)}`;
       }
       const mobRef = document.getElementById('mobileRefreshBtn');
       if (mobRef && !cloudRefreshBusy) {
@@ -1944,10 +1969,61 @@
       renderDeductionOverlays();
     });
 
-    // Reset zoom
+    // Zoom In / Zoom Out / Fit All / Reset / Expand Wide Chart
+    const zoomChartBy = (factor) => {
+      if (!chart) return;
+      const ts = chart.timeScale();
+      const range = ts.getVisibleLogicalRange();
+      if (!range) return;
+      const span = range.to - range.from;
+      const newSpan = Math.max(12, Math.min(Math.max(state.candles.length + 30, 120), span * factor));
+      // Keep right edge anchored so latest candles stay visible while zooming
+      const nextRange = {
+        from: range.to - newSpan,
+        to: range.to
+      };
+      ts.setVisibleLogicalRange(nextRange);
+      if (momChart && state.showMomPane) {
+        try { momChart.timeScale().setVisibleLogicalRange(nextRange); } catch {}
+      }
+    };
+
+    const zoomInBtn = document.getElementById('zoomInBtn');
+    if (zoomInBtn) zoomInBtn.addEventListener('click', () => zoomChartBy(0.72));
+
+    const zoomOutBtn = document.getElementById('zoomOutBtn');
+    if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => zoomChartBy(1.38));
+
+    const fitAllBtn = document.getElementById('fitAllBtn');
+    if (fitAllBtn) {
+      fitAllBtn.addEventListener('click', () => {
+        if (!chart) return;
+        chart.timeScale().fitContent();
+        chart.priceScale('right').applyOptions({ autoScale: true });
+        if (momChart && state.showMomPane) {
+          requestAnimationFrame(() => {
+            const r = chart.timeScale().getVisibleLogicalRange();
+            if (r) try { momChart.timeScale().setVisibleLogicalRange(r); } catch {}
+          });
+        }
+      });
+    }
+
     document.getElementById('resetZoomBtn').addEventListener('click', () => {
+      if (chart) chart.priceScale('right').applyOptions({ autoScale: true });
       renderChartData(true);
     });
+
+    const expandBtn = document.getElementById('expandChartBtn');
+    const workspaceEl = document.querySelector('.workspace');
+    const toggleExpandChart = (forceState = null) => {
+      if (!workspaceEl || !expandBtn) return;
+      const next = forceState !== null ? forceState : !workspaceEl.classList.contains('chart-expanded');
+      workspaceEl.classList.toggle('chart-expanded', next);
+      expandBtn.classList.toggle('active', next);
+      expandBtn.textContent = next ? '🗗 還原' : '⛶ 大圖';
+    };
+    if (expandBtn) expandBtn.addEventListener('click', () => toggleExpandChart());
 
     // Color scheme toggle
     document.getElementById('colorSchemeBtn').addEventListener('click', () => {
@@ -1992,7 +2068,7 @@
       renderChartData(false);
     });
 
-    // Keyboard shortcuts: 1=5m, 2=1h, 3=1d, 4=1w
+    // Keyboard shortcuts: 1=5m, 2=1h, 3=1d, 4=1w, +/-=zoom, 0=fit all, f=expand chart, Esc=restore
     window.addEventListener('keydown', e => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       const map = { '1': '5m', '2': '1h', '3': '1d', '4': '1w' };
@@ -2003,6 +2079,17 @@
           b.classList.toggle('active', b.dataset.tf === state.tf)
         );
         loadCandles(true);
+      } else if (e.key === '+' || e.key === '=') {
+        zoomChartBy(0.72);
+      } else if (e.key === '-' || e.key === '_') {
+        zoomChartBy(1.38);
+      } else if (e.key === '0') {
+        if (fitAllBtn) fitAllBtn.click();
+      } else if (e.key === 'f' || e.key === 'F') {
+        toggleExpandChart();
+      } else if (e.key === 'Escape') {
+        toggleExpandChart(false);
+        closeCloudTokenModal();
       }
     });
   }

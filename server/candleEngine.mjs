@@ -294,31 +294,22 @@ export function buildDailyCandles(dailyMap, sessionFilter = 'all', liveRegQuote 
 
   // Merge live After-Hours session quote onto its true TAIFEX trade date:
   // - TAIFEX trade date D = [previous evening 15:00 ~ D 05:00 after-hours] + [D 08:45 ~ 13:45 regular].
-  // - Synthetic '_source === openapi' quotes already carry their official TAIFEX trade date D (never shift).
-  // - Live evening quotes (hh >= 14, i.e. 15:00-23:59) belong to the NEXT weekday's trade date.
-  // - Live post-midnight quotes (00:00-05:00):
-  //   * Yahoo ('yahoo') already uses the real Taipei calendar date (equals upcoming trade date D).
-  //   * TAIFEX MIS may keep yesterday's CDate after midnight while reg is also yesterday's CDate;
-  //     only shift to nextWeekdayYmd when MIS CDate === reg CDate AND we are NOT in today's regular session.
+  // - OpenAPI ('openapi'): CDate is ALREADY the official TAIFEX trade date D -> formatYmdDash(CDate).
+  // - Yahoo ('yahoo'): CDate is the real Taipei calendar date -> hh >= 14 shifts to nextWeekdayYmd, 00:00-05:00 stays CDate.
+  // - TAIFEX MIS (default): MIS stamps the entire after-hours session (15:00 ~ next day 05:00) with the evening's
+  //   STARTING calendar date, so its TAIFEX trade date is ALWAYS nextWeekdayYmd(CDate).
   const ahBar = quoteToBar(liveAhQuote);
   if (ahBar && liveAhQuote?.CDate?.length === 8) {
     let ahTradeDate;
     if (liveAhQuote._source === 'openapi') {
       ahTradeDate = formatYmdDash(liveAhQuote.CDate);
-    } else {
+    } else if (liveAhQuote._source === 'yahoo') {
       const hh = Number((liveAhQuote.CTime || '150000').slice(0, 2));
-      const nowTp = new Date(Date.now() + 8 * 3600 * 1000);
-      const todayYmd = `${nowTp.getUTCFullYear()}${String(nowTp.getUTCMonth() + 1).padStart(2, '0')}${String(nowTp.getUTCDate()).padStart(2, '0')}`;
-      const nowHh = nowTp.getUTCHours();
-      const isMisPostMidnightSameDate = (
-        liveAhQuote._source !== 'yahoo'
-        && liveRegQuote?.CDate
-        && liveAhQuote.CDate === liveRegQuote.CDate
-        && (liveAhQuote.CDate < todayYmd || nowHh < 8)
-      );
-      ahTradeDate = (hh >= 14 || isMisPostMidnightSameDate)
+      ahTradeDate = hh >= 14
         ? nextWeekdayYmd(liveAhQuote.CDate)
         : formatYmdDash(liveAhQuote.CDate);
+    } else {
+      ahTradeDate = nextWeekdayYmd(liveAhQuote.CDate);
     }
     const entry = merged.get(ahTradeDate) || { regular: null, afterhours: null };
     entry.afterhours = ahBar;

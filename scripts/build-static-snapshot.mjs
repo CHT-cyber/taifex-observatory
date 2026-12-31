@@ -64,7 +64,7 @@ async function buildProductSnapshot(productKey, baseDailyDays, nowInfo) {
     fetchedRanges: []
   };
 
-  // Overlay latest official TAIFEX OpenAPI record for this specific product
+  // 1. PRIMARY: Official TAIFEX OpenAPI daily/after-hours OHLCV for this specific product
   try {
     const latestOpenApi = await fetchOpenApiDailyFut(productKey);
     if (Object.keys(latestOpenApi).length > 0) {
@@ -72,56 +72,91 @@ async function buildProductSnapshot(productKey, baseDailyDays, nowInfo) {
     }
   } catch {}
 
-  // Fetch Yahoo Taiwan live/after-hours quote + 5-level orderbook + 1m intraday candles
-  try {
-    const ySnap = await fetchYahooFuturesSnapshot(productKey);
-    if (ySnap.spot) store.spotQuote = ySnap.spot;
-    if (ySnap.quote) {
-      if (ySnap.session === 'regular') {
-        store.liveDetail.regular = ySnap.quote;
-        store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote(productKey, 'afterhours');
-      } else {
-        store.liveDetail.afterhours = ySnap.quote;
-        store.liveDetail.regular = store._buildLatestDailySyntheticQuote(productKey, 'regular');
-      }
-      console.log(`[static-build] ${productKey} Yahoo OK (${ySnap.session}): last=${ySnap.quote.CLastPrice}, spot=${store.spotQuote?.CLastPrice}`);
-    }
-    const y1m = await fetchYahooIntraday1M(productKey);
-    if (y1m.regular.length > 0) store.live1M.regular = y1m.regular;
-    if (y1m.afterhours.length > 0) store.live1M.afterhours = y1m.afterhours;
-  } catch (err) {
-    console.warn(`[static-build] ${productKey} Yahoo failed, trying MIS:`, err.message);
+  // 2. PRIMARY LIVE: Try Official TAIFEX MIS FIRST (up to 2 attempts for transient 525/network blips)
+  let liveSource = 'taifex-openapi';
+  let gotMisLive = false;
+  for (let attempt = 1; attempt <= 2 && !gotMisLive; attempt++) {
     try {
       const snap = await fetchContractsSnapshot(productKey);
       if (snap.spot) store.spotQuote = snap.spot;
-      store.contracts[productKey] = { reg: snap.regContracts, ah: snap.ahContracts };
-      const { regSym, ahSym } = store.getActiveSymbols();
-      const syms = [regSym, ahSym].filter(Boolean);
-      if (syms.length > 0) {
-        const details = await fetchQuoteDetail(syms);
-        store.liveDetail.regular = details.find(q => q.SymbolID === regSym) || null;
-        store.liveDetail.afterhours = details.find(q => q.SymbolID === ahSym) || null;
+      if (snap.regContracts.length > 0 || snap.ahContracts.length > 0) {
+        store.contracts[productKey] = { reg: snap.regContracts, ah: snap.ahContracts };
+        const { regSym, ahSym } = store.getActiveSymbols();
+        const syms = [regSym, ahSym].filter(Boolean);
+        if (syms.length > 0) {
+          const details = await fetchQuoteDetail(syms);
+          store.liveDetail.regular = details.find(q => q.SymbolID === regSym) || null;
+          store.liveDetail.afterhours = details.find(q => q.SymbolID === ahSym) || null;
+          if (store.liveDetail.regular || store.liveDetail.afterhours) {
+            gotMisLive = true;
+            liveSource = 'taifex-mis';
+            console.log(`[static-build] ${productKey} TAIFEX MIS OK (primary): reg=${store.liveDetail.regular?.CLastPrice}, ah=${store.liveDetail.afterhours?.CLastPrice}`);
+          }
+        }
+        if (regSym) {
+          const rt = await fetchChartData1M(regSym).catch(() => null);
+          if (rt) store.live1M.regular = parseMis1MTicks(rt, 'regular');
+        }
+        if (ahSym) {
+          const rt = await fetchChartData1M(ahSym).catch(() => null);
+          if (rt) store.live1M.afterhours = parseMis1MTicks(rt, 'afterhours');
+        }
       }
-      if (regSym) {
-        const rt = await fetchChartData1M(regSym).catch(() => null);
-        if (rt) store.live1M.regular = parseMis1MTicks(rt, 'regular');
+    } catch (err) {
+      if (attempt < 2 && !String(err.message).includes('403')) {
+        await new Promise(r => setTimeout(r, 600));
+        continue;
       }
-      if (ahSym) {
-        const rt = await fetchChartData1M(ahSym).catch(() => null);
-        if (rt) store.live1M.afterhours = parseMis1MTicks(rt, 'afterhours');
+      console.warn(`[static-build] ${productKey} TAIFEX MIS unavailable (${err.message}); falling back to Yahoo reference...`);
+    }
+  }
+
+  // 3. FALLBACK ONLY: If TAIFEX MIS is blocked/unreachable (e.g. Cloudflare 403), use Yahoo TW as auxiliary live feed
+  if (!gotMisLive) {
+    try {
+      const ySnap = await fetchYahooFuturesSnapshot(productKey);
+      if (ySnap.spot) store.spotQuote = ySnap.spot;
+      if (ySnap.quote) {
+        if (ySnap.session === 'regular') {
+          store.liveDetail.regular = ySnap.quote;
+          store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote(productKey, 'afterhours');
+        } else {
+          store.liveDetail.afterhours = ySnap.quote;
+          store.liveDetail.regular = store._buildLatestDailySyntheticQuote(productKey, 'regular');
+        }
+        liveSource = 'yahoo-fallback';
+        console.log(`[static-build] ${productKey} Yahoo fallback OK (${ySnap.session}): last=${ySnap.quote.CLastPrice}, spot=${store.spotQuote?.CLastPrice}`);
       }
-    } catch {}
+      const y1m = await fetchYahooIntraday1M(productKey);
+      if (y1m.regular.length > 0) store.live1M.regular = y1m.regular;
+      if (y1m.afterhours.length > 0) store.live1M.afterhours = y1m.afterhours;
+    } catch (err) {
+      console.warn(`[static-build] ${productKey} Yahoo fallback also failed:`, err.message);
+    }
   }
 
   if (!store.liveDetail.regular) {
     store.liveDetail.regular = store._buildLatestDailySyntheticQuote(productKey, 'regular');
   }
+  if (!store.liveDetail.afterhours) {
+    store.liveDetail.afterhours = store._buildLatestDailySyntheticQuote(productKey, 'afterhours');
+  }
 
   const sessionInfo = detectLiveSession();
   const bootstrap = store.getBootstrapPayload();
+  bootstrap.liveSource = liveSource;
   bootstrap.backfillStatus = {
-    daily: { state: 'done', done: 1, total: 1, message: '雲端快照已就緒' },
-    intraday: { state: 'done', done: 1, total: 1, message: `更新時間 ${nowInfo.full}` }
+    daily: { state: 'done', done: 1, total: 1, message: '期交所歷史資料已就緒' },
+    intraday: {
+      state: 'done',
+      done: 1,
+      total: 1,
+      message: liveSource === 'taifex-mis'
+        ? `期交所 MIS ${nowInfo.full}`
+        : liveSource === 'yahoo-fallback'
+          ? `期交所歷史＋奇摩備援 ${nowInfo.full}`
+          : `期交所 OpenAPI ${nowInfo.full}`
+    }
   };
 
   const merged1m = merge1MBars(
@@ -193,12 +228,12 @@ async function main() {
     fs.writeFileSync(path.join(DATA_DIR, 'daily_cache_TX.json'), JSON.stringify(baseStore.dailyCache.TX));
   }
 
-  // 2. Build snapshots for TX, MTX, TMF in parallel
-  const [snapTX, snapMTX, snapTMF] = await Promise.all([
-    buildProductSnapshot('TX', baseStore.dailyCache.TX.days, nowInfo),
-    buildProductSnapshot('MTX', baseStore.dailyCache.TX.days, nowInfo),
-    buildProductSnapshot('TMF', baseStore.dailyCache.TX.days, nowInfo)
-  ]);
+  // 2. Build snapshots for TX, MTX, TMF sequentially so TAIFEX MIS never drops concurrent SSL handshakes
+  const snapTX = await buildProductSnapshot('TX', baseStore.dailyCache.TX.days, nowInfo);
+  await new Promise(r => setTimeout(r, 250));
+  const snapMTX = await buildProductSnapshot('MTX', baseStore.dailyCache.TX.days, nowInfo);
+  await new Promise(r => setTimeout(r, 250));
+  const snapTMF = await buildProductSnapshot('TMF', baseStore.dailyCache.TX.days, nowInfo);
 
   // Strip internal field before serializing
   for (const s of [snapTX, snapMTX, snapTMF]) delete s._updatedDailyDays;

@@ -958,6 +958,7 @@ export class TaifexDataStore extends EventEmitter {
       afterhours: this.liveDetail.afterhours,
       tickTape: this.tickTape.slice(0, 80),
       backfillStatus: this.backfillStatus,
+      liveSource: this.liveSource === 'mis' ? 'taifex-mis' : 'yahoo-fallback',
       lastUpdateTs: this.lastUpdateTs,
       lastPollError: this.lastPollError
     };
